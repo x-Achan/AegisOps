@@ -52,22 +52,33 @@ $env:JAVA_HOME="D:\work_software\Java\jdk-21"
 
 ---
 
-## 《AegisOps 生产级持久化 AI Agent 深度实战手册》（推荐按序精读）
+## 《AegisOps 生产级持久化 AI Agent 深度实战手册》（4 卷 21 篇保姆级源码专栏）
 
-> 面向拥有基础 Java / Spring Boot / MySQL / Redis 知识的开发者，按**4 卷 10 篇（专栏级深度）**结合仓库真实源码、SQL、Lua 脚本与 IDEA 断点路线逐层剖析。
+> 面向零 Agent 基础、拥有少量 Java / Spring Boot / MySQL / Redis 基础的学习者：按**一课一核心主题**细粒度拆解，每篇均含**零基础报文/原理补课 + 完整源码逐行精读 + 真实请求沙盘推演 + 小白必卡 5 问 FAQ + IDEA 断点实操 + 面试话术**。
 
-- **导读与第一卷：工程地基与 AI 协议层（✅ 已发布）**
+- **导读与第一卷：工程地基与 AI 协议层（4 篇）**
   - [00-全书导读与学习地图](docs/handbook/00-全书导读与学习地图.md)
   - [01-Maven多模块工程与系统全貌](docs/handbook/01-Maven多模块工程与系统全貌.md)
-  - [02-SpringAI与MCP协议深度剖析](docs/handbook/02-SpringAI与MCP协议深度剖析.md)
-- **第二卷：Agent 编排内核与安全护轨（✅ 已发布）**
-  - [03-混合编排引擎与JDK21虚拟线程并发](docs/handbook/03-混合编排引擎与JDK21虚拟线程并发.md)
-  - [04-安全护轨PolicyGuard与Canonical幂等](docs/handbook/04-安全护轨PolicyGuard与Canonical幂等.md)
-- **第三卷：持久化运行时与高并发基础设施（✅ 已发布）**
-  - [05-MySQL持久化状态机与FencingToken防脑裂](docs/handbook/05-MySQL持久化状态机与FencingToken防脑裂.md)
-  - [06-Redis高阶实战-Lua治理与非阻塞SSE](docs/handbook/06-Redis高阶实战-Lua治理与非阻塞SSE.md)
-  - [07-Kafka异步调度与Docker零挂载安全沙箱](docs/handbook/07-Kafka异步调度与Docker零挂载安全沙箱.md)
-- **第四卷：混沌评测、真机联调与大厂面试通关（✅ 已发布）**
+  - [02A-大模型ToolCalling底层原理与SpringAI源码接管](docs/handbook/02A-大模型ToolCalling底层原理与SpringAI源码接管.md)
+  - [02B-StreamableHTTP-MCP协议全链路与动态工具发现源码](docs/handbook/02B-StreamableHTTP-MCP协议全链路与动态工具发现源码.md)
+- **第二卷：自研 Agent 大脑、JDK 21 并发与安全护轨（5 篇）**
+  - [03A-Agent编排零基础原理-ReAct循环与全链路沙盘推演](docs/handbook/03A-Agent编排零基础原理-ReAct循环与全链路沙盘推演.md)
+  - [03B-HybridAgentEngine核心源码787行逐段精读](docs/handbook/03B-HybridAgentEngine核心源码787行逐段精读.md)
+  - [03C-JDK21虚拟线程-Pinning防护与并发超时降级源码精讲](docs/handbook/03C-JDK21虚拟线程-Pinning防护与并发超时降级源码精讲.md)
+  - [04A-Agent安全攻防-间接Prompt注入与PolicyGuard硬护轨源码拆解](docs/handbook/04A-Agent安全攻防-间接Prompt注入与PolicyGuard硬护轨源码拆解.md)
+  - [04B-确定性幂等算法-CanonicalJSON规范化与RunStatus显式状态机](docs/handbook/04B-确定性幂等算法-CanonicalJSON规范化与RunStatus显式状态机.md)
+- **第三卷：MySQL 持久化内核、Redis 高阶治理与异步安全底座（10 篇）**
+  - [05A-MySQL持久化状态机建模-4张核心表与复合索引](docs/handbook/05A-MySQL持久化状态机建模-4张核心表与复合索引.md)
+  - [05B-分布式租约-心跳续期与FencingToken防脑裂源码全解析](docs/handbook/05B-分布式租约-心跳续期与FencingToken防脑裂源码全解析.md)
+  - [05C-确定性增量Replay与R1崩溃窗口Write-Ahead自愈全拆解](docs/handbook/05C-确定性增量Replay与R1崩溃窗口Write-Ahead自愈全拆解.md)
+  - [05D-人工审批同事务唤醒与DurableReconciler后台自愈引擎](docs/handbook/05D-人工审批同事务唤醒与DurableReconciler后台自愈引擎.md)
+  - [06A-RedisLua零基础入门与两阶段告警风暴聚合全源码拆解](docs/handbook/06A-RedisLua零基础入门与两阶段告警风暴聚合全源码拆解.md)
+  - [06B-LLM双阶段TPM与RPM原子限流全源码拆解](docs/handbook/06B-LLM双阶段TPM与RPM原子限流全源码拆解.md)
+  - [06C-跨实例非阻塞分布式SSE网关-RedisStreamSseBroker逐行精读](docs/handbook/06C-跨实例非阻塞分布式SSE网关-RedisStreamSseBroker逐行精读.md)
+  - [07A-Kafka-ClaimAndHandOff异步调度与Trace旁路源码拆解](docs/handbook/07A-Kafka-ClaimAndHandOff异步调度与Trace旁路源码拆解.md)
+  - [07B-RedisZSet精确延迟重试调度器与FullJitter防惊群](docs/handbook/07B-RedisZSet精确延迟重试调度器与FullJitter防惊群.md)
+  - [07C-Docker零挂载安全沙箱池-8重内核隔离与大日志分流](docs/handbook/07C-Docker零挂载安全沙箱池-8重内核隔离与大日志分流.md)
+- **第四卷：混沌评测、真机联调与大厂面试通关（2 篇）**
   - [08-混沌压测-64条Eval与DeepSeek真机联调](docs/handbook/08-混沌压测-64条Eval与DeepSeek真机联调.md)
   - [09-AegisOps面试问答全集(qa-aegisops)](docs/handbook/09-AegisOps面试问答全集(qa-aegisops).md)
 

@@ -2,7 +2,7 @@
 
 > **所属卷**：第四卷 · 混沌评测、真机联调与大厂面试通关  
 > **对应源码**：`BenchmarkAndChaosSuiteTest.java`、`GoldenEvalSuiteTest.java`、`CrashFaultInjector.java`、`DeepSeekLiveSmokeTest.java`、`application-deepseek.yml`、`scripts/run-deepseek-smoke.ps1`、`static/index.html`  
-> **前置阅读**：[07-Kafka异步调度与Docker零挂载安全沙箱.md](./07-Kafka异步调度与Docker零挂载安全沙箱.md)
+> **前置阅读**：[07C-Docker零挂载安全沙箱池-8重内核隔离与大日志分流.md](./07C-Docker零挂载安全沙箱池-8重内核隔离与大日志分流.md)
 
 ---
 
