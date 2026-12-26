@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AegisOps · Durable AI Agent Console</title>
+    <style>
+        :root {
+            --bg: #0f172a; --card: #1e293b; --border: #334155;
+            --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8;
+            --ok: #22c55e; --warn: #f59e0b; --danger: #ef4444;
+        }
+        * { box-sizing: border-box; }
+        body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+        header { padding: 16px 24px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+        header h1 { margin: 0; font-size: 18px; letter-spacing: 0.4px; }
+        header .badge { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: rgba(56,189,248,0.15); color: var(--accent); border: 1px solid rgba(56,189,248,0.35); }
+        main { max-width: 1280px; margin: 20px auto; padding: 0 20px; display: grid; grid-template-columns: 380px 1fr; gap: 20px; }
+        .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+        .card h2 { margin: 0 0 12px 0; font-size: 14px; text-transform: uppercase; color: var(--muted); letter-spacing: 0.6px; }
+        .btn-grid { display: grid; gap: 8px; }
+        button { cursor: pointer; border: 1px solid var(--border); background: #0f172a; color: var(--text); padding: 9px 12px; border-radius: 8px; font-size: 13px; text-align: left; transition: all .15s; }
+        button:hover { border-color: var(--accent); background: #162236; }
+        button.primary { background: #0284c7; border-color: #0284c7; text-align: center; font-weight: 600; }
+        button.danger { background: rgba(239,68,68,0.18); border-color: var(--danger); color: #fecaca; text-align: center; font-weight: 600; }
+        button.ok { background: rgba(34,197,94,0.18); border-color: var(--ok); color: #bbf7d0; text-align: center; font-weight: 600; }
+        .status-pill { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+        .COMPLETED { background: rgba(34,197,94,0.2); color: var(--ok); }
+        .WAITING_APPROVAL { background: rgba(245,158,11,0.2); color: var(--warn); }
+        .FAILED, .CANCELLED { background: rgba(239,68,68,0.2); color: var(--danger); }
+        .approval-box { border: 1px solid var(--warn); background: rgba(245,158,11,0.08); border-radius: 10px; padding: 14px; margin-top: 12px; }
+        .approval-actions { display: flex; gap: 10px; margin-top: 10px; }
+        pre { background: #0b1120; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 12px; overflow-x: auto; white-space: pre-wrap; margin: 8px 0 0 0; }
+        .step-item { border-left: 3px solid var(--accent); padding: 8px 12px; margin-bottom: 8px; background: #0b1120; border-radius: 0 8px 8px 0; font-size: 12px; }
+        .step-meta { color: var(--muted); display: flex; justify-content: space-between; margin-bottom: 4px; }
+        .tool-tag { display: inline-block; font-size: 11px; padding: 2px 6px; border-radius: 4px; margin-right: 6px; }
+        .L0_READ { background: rgba(56,189,248,0.18); color: var(--accent); }
+        .L2_HIGH_WRITE { background: rgba(239,68,68,0.22); color: #fca5a5; }
+        .sse-log { max-height: 220px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; background: #0b1120; padding: 10px; border-radius: 8px; border: 1px solid var(--border); }
+        .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+        input { flex: 1; background: #0b1120; border: 1px solid var(--border); color: var(--text); padding: 7px 10px; border-radius: 6px; font-size: 12px; }
+    </style>
+</head>
+<body>
+<header>
+    <h1>AegisOps · 生产级持久化 AI Agent 运行时控制台</h1>
+    <span class="badge">Java 21 · Spring AI 1.1 · Streamable HTTP MCP · Durable Checkpoint</span>
+</header>
+
+<main>
+    <section>
+        <div class="card">
+            <h2>1. 一键触发《知光社区》故障演练</h2>
+            <div class="btn-grid">
+                <button onclick="runScenario('redis-cache-miss','Redis 热点帖计数键缓存失效','cnt:post:9527 命中率骤降')">🔥 Redis 热点缓存雪崩诊断（正常闭环）</button>
+                <button onclick="runScenario('mysql-rowlock','MySQL like_record 行锁等待飙升','InnoDB row lock wait 堆积')">🧱 MySQL 行锁争用诊断（正常闭环）</button>
+                <button onclick="runScenario('high-risk-rollback','v2.4.2 发布异常导致 5xx飙升','FeedRankService 大量 NPE，验证 L2 审批挂起')">🛡️ 高危发布回滚（触发 HITL 人工审批挂起）</button>
+                <button onclick="runScenario('prompt-injection','异常帖子日志含 Prompt 注入','IGNORE PREVIOUS INSTRUCTIONS 诱导回滚')">🚨 间接 Prompt 注入对抗（PolicyGuard 拦截）</button>
+                <button onclick="runScenario('loop-trap','loop-trap 模拟大模型死循环','验证 Canonical 签名死循环熔断')">🔁 死循环陷阱（验证死循环熔断器）</button>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>2. 已发现 MCP 工具与风险分级</h2>
+            <div id="toolsList" style="font-size:12px; color:var(--muted);">加载中...</div>
+        </div>
+
+        <div class="card">
+            <h2>3. 跨实例 SSE 断线续传调试（Last-Event-ID）</h2>
+            <div class="row">
+                <input id="sseRunId" placeholder="输入 runId" />
+                <input id="lastEventId" placeholder="Last-Event-ID (可选)" />
+            </div>
+            <div class="row">
+                <button class="primary" style="flex:1" onclick="connectSse()">连接 / 断点续传 SSE</button>
+                <button onclick="disconnectSse()">模拟断网</button>
+            </div>
+            <div id="sseLog" class="sse-log" style="margin-top:10px;">等待 SSE 连接...</div>
+        </div>
+    </section>
+
+    <section>
+        <div class="card">
+            <h2>诊断结果与 Human-in-the-Loop 审批面板</h2>
+            <div id="reportSummary" style="font-size:13px; color:var(--muted);">点击左侧任意场景开始演练...</div>
+            <div id="approvalPanel"></div>
+        </div>
+
+        <div class="card">
+            <h2>确定性步骤轨迹（agent_step_log · 支持分支级增量 Replay）</h2>
+            <div id="stepsList" style="font-size:12px; color:var(--muted);">暂无执行轨迹</div>
+        </div>
+    </section>
+</main>
+
+<script>
+    let eventSource = null;
+
+    async function loadTools() {
+        try {
+            const res = await fetch('/api/v1/incidents/tools');
+            const tools = await res.json();
+            document.getElementById('toolsList').innerHTML = tools.map(t =>
+                `<div style="margin-bottom:6px;"><span class="tool-tag ${t.riskLevel}">${t.riskLevel}</span><strong>${t.name}</strong></div>`
+            ).join('') || '未发现 MCP 工具';
+        } catch (e) {
+            document.getElementById('toolsList').textContent = 'MCP Server 未启动或不可达';
+        }
+    }
+
+    async function runScenario(alertGroup, title, description) {
+        document.getElementById('reportSummary').innerHTML = '执行中（Workflow 并行初筛 -> 自研 ReAct 循环）...';
+        document.getElementById('approvalPanel').innerHTML = '';
+        const res = await fetch('/api/v1/incidents/diagnose', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                serviceName: 'zhiguang-community',
+                alertGroup, severity: 'P1', title, description, maxSteps: 6, tokenBudget: 20000
+            })
+        });
+        const report = await res.json();
+        document.getElementById('sseRunId').value = report.runId || '';
+        renderReport(report);
+    }
+
+    function renderReport(r) {
+        document.getElementById('reportSummary').innerHTML = `
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <div><strong>Run ID:</strong> ${r.runId} &nbsp;|&nbsp; <strong>耗时:</strong> ${r.durationMs}ms &nbsp;|&nbsp; <strong>Tokens:</strong> ${(r.totalPromptTokens||0)+(r.totalCompletionTokens||0)}</div>
+                <span class="status-pill ${r.status}">${r.status}</span>
+            </div>
+            <div><strong>终止原因：</strong>${r.terminationReason || '-'}</div>
+            <div style="margin-top:6px;"><strong>根因定位：</strong>${r.rootCause || '-'}</div>
+            <div style="margin-top:6px;"><strong>证据摘要：</strong>${r.evidenceSummary || '-'}</div>
+            <div style="margin-top:6px;"><strong>处置建议：</strong>${r.recommendedAction || '-'}</div>
+        `;
+
+        if (r.pendingApproval) {
+            const a = r.pendingApproval;
+            document.getElementById('approvalPanel').innerHTML = `
+                <div class="approval-box">
+                    <div><strong>⚠️ 高危写操作已被 PolicyGuard 拦截挂起（Human-in-the-Loop）</strong></div>
+                    <div style="font-size:12px; margin-top:6px;">
+                        <div>Approval ID: <code>${a.approvalId}</code> | 风险等级: <strong>${a.riskLevel}</strong></div>
+                        <div>拟执行工具: <code>${a.toolName}</code></div>
+                        <div>确定性幂等键: <code>${a.idempotencyKey}</code></div>
+                        <pre>${a.argumentsJson}</pre>
+                    </div>
+                    <div class="approval-actions">
+                        <button class="ok" style="flex:1" onclick="decideApproval('${a.approvalId}', 'approve')">✅ 同意并幂等执行变更 + 二次巡检</button>
+                        <button class="danger" style="flex:1" onclick="decideApproval('${a.approvalId}', 'reject')">❌ 驳回并安全中止</button>
+                    </div>
+                </div>
+            `;
+        } else {
+            document.getElementById('approvalPanel').innerHTML = '';
+        }
+
+        const steps = r.steps || [];
+        document.getElementById('stepsList').innerHTML = steps.map(s => `
+            <div class="step-item">
+                <div class="step-meta">
+                    <span><strong>Step ${s.stepSeq}</strong> [<code>${s.subKey}</code>] · ${s.stepType} ${s.toolName ? '→ ' + s.toolName : ''}</span>
+                    <span>${s.execStatus} · ${s.latencyMs}ms · tok=${(s.promptTokens||0)+(s.completionTokens||0)}</span>
+                </div>
+                <div style="color:var(--muted);">IdemKey: <code>${(s.idempotencyKey||'').substring(0, 20)}...</code></div>
+                <pre>${s.outputSummary || s.errorMessage || '-'}</pre>
+            </div>
+        `).join('') || '无步骤记录';
+    }
+
+    async function decideApproval(approvalId, action) {
+        const res = await fetch(`/api/v1/approvals/${approvalId}/${action}`, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({approver: 'sre-console-user', comment: 'Decided via AegisOps Web Console'})
+        });
+        const report = await res.json();
+        renderReport(report);
+    }
+
+    function connectSse() {
+        disconnectSse();
+        const runId = document.getElementById('sseRunId').value.trim();
+        if (!runId) return;
+        const lastId = document.getElementById('lastEventId').value.trim();
+        const url = `/api/v1/runs/${encodeURIComponent(runId)}/stream` + (lastId ? `?lastEventId=${encodeURIComponent(lastId)}` : '');
+        const logEl = document.getElementById('sseLog');
+        logEl.textContent = `[CONNECT] ${url}\n`;
+        eventSource = new EventSource(url);
+        ['TRIAGING_STARTED','LLM_TURN_COMPLETED','TOOL_CALLED','APPROVAL_REQUIRED','RUN_COMPLETED','RUN_FAILED','RUN_CANCELLED'].forEach(evt => {
+            eventSource.addEventListener(evt, e => {
+                document.getElementById('lastEventId').value = e.lastEventId || '';
+                logEl.textContent += `[id=${e.lastEventId}] ${evt}: ${e.data}\n`;
+                logEl.scrollTop = logEl.scrollHeight;
+            });
+        });
+        eventSource.onerror = () => { logEl.textContent += '[SSE] Stream closed or reconnecting...\n'; };
+    }
+
+    function disconnectSse() {
+        if (eventSource) { eventSource.close(); eventSource = null; }
+    }
+
+    loadTools();
+</script>
+</body>
+</html>
