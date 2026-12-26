@@ -130,14 +130,20 @@ class RedisGovernanceAndSseIntegrationTest {
         assertEquals(20L, aggregator.currentMergedCount(fp));
         assertTrue(aggregator.confirmActive(fp, winnerToken, "run-storm-001"));
 
-        // 验证阶段一失败回滚（Review D3：DB 落库失败释放 PENDING 后，下条告警可正常抢占不静默丢失）
+        // 验证阶段一失败原子 Lua 回滚（Review D3 + P0-3：释放后下条可抢占，且旧 token 绝不误删已确认的 ACTIVE 窗口）
         String fpRollback = "zhiguang-community:rollback-" + UUID.randomUUID();
         AlertStormAggregator.AcquireResult first = aggregator.tryAcquirePending(fpRollback);
         assertTrue(first.isNew());
-        aggregator.releasePending(fpRollback, first.pendingToken());
+        assertTrue(aggregator.releasePending(fpRollback, first.pendingToken()));
 
         AlertStormAggregator.AcquireResult retry = aggregator.tryAcquirePending(fpRollback);
         assertTrue(retry.isNew(), "After releasePending rollback, next alert must acquire cleanly");
+        assertTrue(aggregator.confirmActive(fpRollback, retry.pendingToken(), "run-active-protected"));
+        // 用旧 token 尝试释放已转为 ACTIVE 的键 -> Lua 原子拒绝，绝不误删！
+        assertFalse(aggregator.releasePending(fpRollback, first.pendingToken()),
+                "Stale pending token must NEVER delete another run's ACTIVE window");
+        assertFalse(aggregator.tryAcquirePending(fpRollback).isNew(),
+                "Protected ACTIVE window must still remain intact");
     }
 
     @Test

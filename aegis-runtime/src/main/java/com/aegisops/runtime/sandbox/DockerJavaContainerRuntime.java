@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 基于 docker-java 的真实 Docker Engine 零信任沙箱运行时。
@@ -30,6 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class DockerJavaContainerRuntime implements ContainerRuntime {
 
     private final boolean dockerEnabled;
+    private final ReentrantLock initLock = new ReentrantLock();
     private volatile DockerClient dockerClient;
 
     public DockerJavaContainerRuntime(@Value("${aegis.sandbox.docker-enabled:false}") boolean dockerEnabled) {
@@ -41,7 +43,8 @@ public class DockerJavaContainerRuntime implements ContainerRuntime {
             throw new IllegalStateException("Docker sandbox is disabled (set aegis.sandbox.docker-enabled=true to enable)");
         }
         if (dockerClient == null) {
-            synchronized (this) {
+            initLock.lock();
+            try {
                 if (dockerClient == null) {
                     DefaultDockerClientConfig config = DefaultDockerClientConfig.createDefaultConfigBuilder().build();
                     ApacheDockerHttpClient httpClient = new ApacheDockerHttpClient.Builder()
@@ -53,6 +56,8 @@ public class DockerJavaContainerRuntime implements ContainerRuntime {
                             .build();
                     dockerClient = DockerClientImpl.getInstance(config, httpClient);
                 }
+            } finally {
+                initLock.unlock();
             }
         }
         return dockerClient;

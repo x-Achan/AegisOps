@@ -7,6 +7,7 @@ import com.aegisops.common.model.IncidentRequest;
 import com.aegisops.mcptarget.McpTargetApplication;
 import com.aegisops.mcptarget.state.TargetFaultRegistry;
 import com.aegisops.mockllm.MockLlmApplication;
+import com.aegisops.mockllm.chaos.ChaosState;
 import com.aegisops.mockllm.controller.MockChatController;
 import com.aegisops.runtime.durable.*;
 import com.aegisops.runtime.engine.HybridAgentEngine;
@@ -133,6 +134,7 @@ class DurableExecutionIntegrationTest {
         crashFaultInjector.clearAll();
         mcpTargetCtx.getBean(TargetFaultRegistry.class).reset();
         mockLlmCtx.getBean(MockChatController.class).resetStats();
+        mockLlmCtx.getBean(ChaosState.class).reset();
     }
 
     @Test
@@ -186,7 +188,12 @@ class DurableExecutionIntegrationTest {
             epochA = leaseA.epoch();
             assertEquals(2L, epochA);
 
-            // 模拟 Worker A 发生 Full GC 停顿，Worker B 抢占接管 -> epoch 2 -> 3
+            // 修复 P0-1 回归验证：租约未过期前，Worker B 绝对不能抢走健康运行中的 Worker A 的任务！
+            assertTrue(leaseManager.tryClaimAs(runId, 2L, "worker-B").isEmpty(),
+                    "Healthy unexpired lease MUST NOT be stolen by another worker");
+
+            // 模拟 Worker A 发生 Full GC 停顿导致租约真正过期 -> Worker B 抢占接管 -> epoch 2 -> 3
+            runRepo.forceExpireLease(runId, Instant.now().minusSeconds(2));
             try (LeaseManager.LeaseHandle leaseB = leaseManager.tryClaimAs(runId, 2L, "worker-B").orElseThrow()) {
                 assertEquals(3L, leaseB.epoch());
 
@@ -312,5 +319,36 @@ class DurableExecutionIntegrationTest {
         assertEquals(ApprovalDecision.EXPIRED, approvalRepo.findById(aprId2).orElseThrow().decision());
         assertEquals(RunStatus.CANCELLED, runRepo.findById(paused2.runId()).orElseThrow().status());
         assertEquals(0, targetRegistry.getRollbackExecutionCount());
+    }
+
+    @Test
+    void shouldParkAndRecoverOnUpstream429RateLimitInsteadOfFailingRun() {
+        TargetFaultRegistry targetRegistry = mcpTargetCtx.getBean(TargetFaultRegistry.class);
+        targetRegistry.setActiveProfile("redis-hotspot");
+
+        // 注入 100% 上游 429 限流故障
+        mockLlmCtx.getBean(ChaosState.class).update(0, 0, 1.0, 0.0);
+
+        IncidentRequest req = new IncidentRequest(
+                "zhiguang-community", "redis-429-retry", "P1",
+                "上游 LLM 429 限流延迟重试验证", "验证限流不判死 FAILED 而是泊车等待重试",
+                Instant.now(), 6, 20000
+        );
+        DiagnosisReport parked = engine.diagnose(req);
+
+        // 修复 P0-2 断言：遇到 429 绝不能直接判死 FAILED，必须保持 INVESTIGATING 并写入 next_trigger_at！
+        assertEquals(RunStatus.INVESTIGATING, parked.status());
+        assertEquals("RETRY_SCHEDULED:UPSTREAM_LLM_429", parked.terminationReason());
+        AgentRunEntity dbRun = runRepo.findById(parked.runId()).orElseThrow();
+        assertNull(dbRun.leaseOwner(), "Lease must be released while parked for retry");
+        assertNotNull(dbRun.nextTriggerAt(), "next_trigger_at must be persisted for reconciler/delay recovery");
+
+        // 恢复上游服务健康 + 模拟退避时间到期 -> Reconciler 自动拉起并顺利 COMPLETED！
+        mockLlmCtx.getBean(ChaosState.class).reset();
+        runRepo.parkForDelayedRetryFenced(parked.runId(), dbRun.epoch(), Instant.now().minusSeconds(1), "DUE_FOR_RETRY");
+
+        DurableReconciler.SweepStats stats = reconciler.sweepOnce();
+        assertEquals(1, stats.recoveredDueDelayedRuns());
+        assertEquals(RunStatus.COMPLETED, runRepo.findById(parked.runId()).orElseThrow().status());
     }
 }

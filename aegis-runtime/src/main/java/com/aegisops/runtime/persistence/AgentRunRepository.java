@@ -93,6 +93,8 @@ public class AgentRunRepository {
 
     /**
      * 原子抢占租约并递增 Fencing Token (epoch = epoch + 1)。
+     * 修复 P0-1：强校验 (lease_expire_at IS NULL OR lease_expire_at <= :now) 且排除 WAITING_APPROVAL，
+     * 防止并发重复投递把仍在健康运行的 Worker 踢掉。
      */
     public Optional<Long> tryClaimLease(String runId, long expectedEpoch, String workerId, Duration leaseDuration) {
         Instant now = Instant.now();
@@ -101,11 +103,13 @@ public class AgentRunRepository {
                 UPDATE agent_run
                    SET lease_owner = :workerId,
                        lease_expire_at = :expireAt,
+                       next_trigger_at = NULL,
                        epoch = epoch + 1,
                        updated_at = :now
                  WHERE run_id = :runId
                    AND epoch = :expectedEpoch
-                   AND status NOT IN ('COMPLETED', 'CANCELLED', 'FAILED')
+                   AND status NOT IN ('COMPLETED', 'CANCELLED', 'FAILED', 'WAITING_APPROVAL')
+                   AND (lease_expire_at IS NULL OR lease_expire_at <= :now)
                 """)
                 .param("workerId", workerId)
                 .param("expireAt", toTimestamp(expireAt))
@@ -114,6 +118,49 @@ public class AgentRunRepository {
                 .param("expectedEpoch", expectedEpoch)
                 .update();
         return updated == 1 ? Optional.of(expectedEpoch + 1) : Optional.empty();
+    }
+
+    /**
+     * 受 Fencing Token 保护的“限流延迟重试泊车”：释放当前租约并记录 next_trigger_at，绝不把可重试限流误判为 FAILED。
+     */
+    public void parkForDelayedRetryFenced(String runId, long expectedEpoch, Instant nextTriggerAt, String reason) {
+        Instant now = Instant.now();
+        int updated = jdbc.sql("""
+                UPDATE agent_run
+                   SET lease_owner = NULL,
+                       lease_expire_at = NULL,
+                       next_trigger_at = :nextTriggerAt,
+                       termination_reason = :reason,
+                       updated_at = :now
+                 WHERE run_id = :runId
+                   AND epoch = :expectedEpoch
+                   AND status NOT IN ('COMPLETED', 'CANCELLED', 'FAILED')
+                """)
+                .param("nextTriggerAt", toTimestamp(nextTriggerAt))
+                .param("reason", reason)
+                .param("now", toTimestamp(now))
+                .param("runId", runId)
+                .param("expectedEpoch", expectedEpoch)
+                .update();
+        if (updated == 0) {
+            throw new StaleEpochException(runId, expectedEpoch, "parkForDelayedRetry(" + reason + ")");
+        }
+    }
+
+    public List<AgentRunEntity> findDueDelayedRuns(Instant now, int limit) {
+        return jdbc.sql("""
+                SELECT * FROM agent_run
+                 WHERE status IN ('TRIAGING', 'INVESTIGATING', 'EXECUTING_ACTION', 'VERIFYING')
+                   AND lease_owner IS NULL
+                   AND next_trigger_at IS NOT NULL
+                   AND next_trigger_at <= :now
+                 ORDER BY next_trigger_at ASC
+                 LIMIT :limit
+                """)
+                .param("now", toTimestamp(now))
+                .param("limit", limit)
+                .query(ROW_MAPPER)
+                .list();
     }
 
     /**
@@ -208,6 +255,7 @@ public class AgentRunRepository {
 
     /**
      * 人工审批唤醒/取消专用状态转移（不依赖旧 Worker 的 epoch，由原子条件 status = WAITING_APPROVAL 保护，并递增 epoch）。
+     * lease_owner 与 lease_expire_at 均置 NULL，确保唤醒后立即被 tryClaimLease 零时钟竞态抢占。
      */
     public boolean transitionFromWaitingApproval(String runId, RunStatus targetStatus, String reason) {
         Instant now = Instant.now();
@@ -217,14 +265,14 @@ public class AgentRunRepository {
                        current_node = :targetStatus,
                        epoch = epoch + 1,
                        lease_owner = NULL,
-                       lease_expire_at = :leaseExpireAt,
+                       lease_expire_at = NULL,
+                       next_trigger_at = NULL,
                        termination_reason = :reason,
                        updated_at = :now
                  WHERE run_id = :runId
                    AND status = 'WAITING_APPROVAL'
                 """)
                 .param("targetStatus", targetStatus.name())
-                .param("leaseExpireAt", targetStatus == RunStatus.RESUMING ? toTimestamp(now) : null)
                 .param("reason", reason)
                 .param("now", toTimestamp(now))
                 .param("runId", runId)

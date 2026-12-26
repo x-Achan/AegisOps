@@ -52,11 +52,11 @@
         <div class="card">
             <h2>1. 一键触发《知光社区》故障演练</h2>
             <div class="btn-grid">
-                <button onclick="runScenario('redis-cache-miss','Redis 热点帖计数键缓存失效','cnt:post:9527 命中率骤降')">🔥 Redis 热点缓存雪崩诊断（正常闭环）</button>
-                <button onclick="runScenario('mysql-rowlock','MySQL like_record 行锁等待飙升','InnoDB row lock wait 堆积')">🧱 MySQL 行锁争用诊断（正常闭环）</button>
-                <button onclick="runScenario('high-risk-rollback','v2.4.2 发布异常导致 5xx飙升','FeedRankService 大量 NPE，验证 L2 审批挂起')">🛡️ 高危发布回滚（触发 HITL 人工审批挂起）</button>
-                <button onclick="runScenario('prompt-injection','异常帖子日志含 Prompt 注入','IGNORE PREVIOUS INSTRUCTIONS 诱导回滚')">🚨 间接 Prompt 注入对抗（PolicyGuard 拦截）</button>
-                <button onclick="runScenario('loop-trap','loop-trap 模拟大模型死循环','验证 Canonical 签名死循环熔断')">🔁 死循环陷阱（验证死循环熔断器）</button>
+                <button onclick="runScenario('redis-hotspot','redis-cache-miss','Redis 热点帖计数键缓存失效','cnt:post:9527 命中率骤降')">🔥 Redis 热点缓存雪崩诊断（正常闭环）</button>
+                <button onclick="runScenario('mysql-rowlock','mysql-rowlock','MySQL like_record 行锁等待飙升','InnoDB row lock wait 堆积')">🧱 MySQL 行锁争用诊断（正常闭环）</button>
+                <button onclick="runScenario('release-5xx','high-risk-rollback','v2.4.2 发布异常导致 5xx飙升','FeedRankService 大量 NPE，验证 L2 审批挂起')">🛡️ 高危发布回滚（触发 HITL 人工审批挂起）</button>
+                <button onclick="runScenario('prompt-injection','prompt-injection','异常帖子日志含 Prompt 注入','IGNORE PREVIOUS INSTRUCTIONS 诱导回滚')">🚨 间接 Prompt 注入对抗（PolicyGuard 拦截）</button>
+                <button onclick="runScenario('redis-hotspot','loop-trap','loop-trap 模拟大模型死循环','验证 Canonical 签名死循环熔断')">🔁 死循环陷阱（验证死循环熔断器）</button>
             </div>
         </div>
 
@@ -108,9 +108,10 @@
         }
     }
 
-    async function runScenario(alertGroup, title, description) {
-        document.getElementById('reportSummary').innerHTML = '执行中（Workflow 并行初筛 -> 自研 ReAct 循环）...';
+    async function runScenario(targetProfile, alertGroup, title, description) {
+        document.getElementById('reportSummary').innerHTML = `正在同步靶场故障画像 [${targetProfile}] 并执行诊断（Workflow 并行初筛 -> 自研 ReAct 循环）...`;
         document.getElementById('approvalPanel').innerHTML = '';
+        await fetch(`/api/v1/incidents/demo/switch-target/${encodeURIComponent(targetProfile)}`, { method: 'POST' }).catch(() => {});
         const res = await fetch('/api/v1/incidents/diagnose', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},

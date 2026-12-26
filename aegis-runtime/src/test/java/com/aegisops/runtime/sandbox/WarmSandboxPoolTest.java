@@ -77,6 +77,26 @@ class WarmSandboxPoolTest {
         }
     }
 
+    @Test
+    void shouldOffloadOversizedLogViaSandboxAndFallbackWhenDisabled() {
+        FakeContainerRuntime fakeRuntime = new FakeContainerRuntime();
+        WarmSandboxPool pool = new WarmSandboxPool(fakeRuntime, SandboxSpec.hardenedDefault(), 1, 2);
+        try {
+            String hugeLog = "ERROR OutOfMemoryError ".repeat(30); // > 100 chars
+
+            SandboxLogOffloader enabledOffloader = new SandboxLogOffloader(pool, true, 100, 3000);
+            String offloaded = enabledOffloader.offloadIfOversized(hugeLog);
+            assertTrue(offloaded.startsWith("ANALYZED:"), "Oversized log should be offloaded into sandbox");
+            assertEquals(1, pool.getDestroyedCount());
+
+            SandboxLogOffloader disabledOffloader = new SandboxLogOffloader(pool, false, 100, 3000);
+            String truncated = disabledOffloader.offloadIfOversized(hugeLog);
+            assertTrue(truncated.contains("[TRUNCATED_FOR_CONTEXT_PROTECTION"));
+        } finally {
+            pool.shutdown();
+        }
+    }
+
     private static final class FakeContainerRuntime implements ContainerRuntime {
         private final AtomicInteger seq = new AtomicInteger(0);
         private final ConcurrentHashMap<String, byte[]> uploadedTars = new ConcurrentHashMap<>();

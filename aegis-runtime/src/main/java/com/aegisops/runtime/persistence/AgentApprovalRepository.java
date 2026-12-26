@@ -75,6 +75,13 @@ public class AgentApprovalRepository {
                 .optional();
     }
 
+    public Optional<AgentApprovalEntity> findByIdempotencyKey(String idempotencyKey) {
+        return jdbc.sql("SELECT * FROM agent_approval WHERE idempotency_key = :idemKey")
+                .param("idemKey", idempotencyKey)
+                .query(ROW_MAPPER)
+                .optional();
+    }
+
     public Optional<AgentApprovalEntity> findLatestByRunId(String runId) {
         return jdbc.sql("""
                 SELECT * FROM agent_approval

@@ -16,7 +16,7 @@ spring:
       connection-timeout: 5000
   sql:
     init:
-      mode: ${AEGIS_SQL_INIT_MODE:never}
+      mode: ${AEGIS_SQL_INIT_MODE:always}
       schema-locations: classpath:db/migration/V1__init_schema.sql
   data:
     redis:
@@ -72,9 +72,14 @@ aegis:
     docker-enabled: ${AEGIS_DOCKER_SANDBOX_ENABLED:false}
     pool-size: 3
     max-concurrent: 4
+    large-log-threshold-chars: 4000
+    exec-timeout-ms: 8000
+  mcp:
+    target-control-url: ${AEGIS_MCP_TARGET_URL:http://localhost:18082}
   runtime:
     triage-tool-timeout-ms: 3000
     max-concurrent-io-calls: 64
+    max-concurrent-dispatches: 32
     max-concurrent-db-calls: 16
     lease-duration-ms: 15000
     lease-renew-interval-ms: 5000

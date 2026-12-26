@@ -61,4 +61,5 @@ $env:JAVA_HOME="D:\work_software\Java\jdk-21"
 - [06-Phase3-代码解析笔记](docs/06-Phase3-代码解析笔记.md) · [07-Phase3-测试与验证报告](docs/07-Phase3-测试与验证报告.md)
 - [08-Phase4-压测与Eval量化报告](docs/08-Phase4-压测与Eval量化报告.md)
 - [09-简历STAR终版与大厂面试通关手册](docs/09-简历STAR终版与大厂面试通关手册.md)
+- [10-源码级DeepReview与加固闭环记录](docs/10-源码级DeepReview与加固闭环记录.md)
 - **架构决策记录（ADR）**：[ADR-001](docs/adr/ADR-001-技术选型与控制权边界.md) · [ADR-002](docs/adr/ADR-002-持久化状态机与防脑裂设计.md) · [ADR-003](docs/adr/ADR-003-高并发治理与跨实例SSE架构决策.md) · [ADR-004](docs/adr/ADR-004-可观测压测与Eval评测体系设计.md)

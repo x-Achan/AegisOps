@@ -8,11 +8,13 @@ import com.aegisops.common.model.PendingApproval;
 import com.aegisops.common.model.StepTrace;
 import com.aegisops.common.util.IdempotencyKeyGenerator;
 import com.aegisops.runtime.async.AgentTraceEvent;
+import com.aegisops.runtime.async.PreciseDelayScheduler;
 import com.aegisops.runtime.async.TraceEventPipeline;
 import com.aegisops.runtime.durable.*;
 import com.aegisops.runtime.governance.LlmTokenRateLimiter;
 import com.aegisops.runtime.guard.PolicyGuard;
 import com.aegisops.runtime.persistence.*;
+import com.aegisops.runtime.sandbox.SandboxLogOffloader;
 import com.aegisops.runtime.sse.SseEventPublisher;
 import com.aegisops.runtime.tool.ToolInvoker;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -74,6 +76,8 @@ public class HybridAgentEngine {
     private final SseEventPublisher ssePublisher;
     private final LlmTokenRateLimiter tokenRateLimiter;
     private final TraceEventPipeline tracePipeline;
+    private final PreciseDelayScheduler delayScheduler;
+    private final SandboxLogOffloader sandboxLogOffloader;
     private final long triageToolTimeoutMs;
     private final long approvalTimeoutSeconds;
 
@@ -94,6 +98,8 @@ public class HybridAgentEngine {
             SseEventPublisher ssePublisher,
             LlmTokenRateLimiter tokenRateLimiter,
             TraceEventPipeline tracePipeline,
+            PreciseDelayScheduler delayScheduler,
+            SandboxLogOffloader sandboxLogOffloader,
             @Value("${aegis.runtime.triage-tool-timeout-ms:3000}") long triageToolTimeoutMs,
             @Value("${aegis.runtime.approval-timeout-seconds:900}") long approvalTimeoutSeconds
     ) {
@@ -113,6 +119,8 @@ public class HybridAgentEngine {
         this.ssePublisher = ssePublisher;
         this.tokenRateLimiter = tokenRateLimiter;
         this.tracePipeline = tracePipeline;
+        this.delayScheduler = delayScheduler;
+        this.sandboxLogOffloader = sandboxLogOffloader;
         this.triageToolTimeoutMs = triageToolTimeoutMs;
         this.approvalTimeoutSeconds = approvalTimeoutSeconds;
     }
@@ -224,7 +232,8 @@ public class HybridAgentEngine {
 
         CompletableFuture.allOf(metricsFuture, logsFuture).join();
         String metricsOut = metricsFuture.join();
-        String logsOut = logsFuture.join();
+        // 大日志自动分流保护（超阈值时送入 Docker 零信任沙箱聚合摘要，防止撑爆 LLM 上下文窗口）
+        String logsOut = sandboxLogOffloader.offloadIfOversized(logsFuture.join());
 
         Set<String> seenToolSignatures = new LinkedHashSet<>();
         checkpointRepo.saveCheckpointFenced(
@@ -268,27 +277,45 @@ public class HybridAgentEngine {
             List<Message> snapshotMessages = new ArrayList<>(messages);
             String stepKey = "step-" + stepSeq;
             int estimatedTokens = Math.max(256, snapshotMessages.toString().length() / 3 + 512);
-            LlmTokenRateLimiter.ReserveDecision reserve = tokenRateLimiter.reserve(
-                    request.serviceName(), runId, stepKey, estimatedTokens, tokenBudget
-            );
-            if (!reserve.allowed()) {
+            int turnIndex = turn;
+
+            WriteAheadStepExecutor.StepOutcome<WriteAheadStepExecutor.CachedLlmTurn> llmOutcome;
+            try {
+                // 修复 P1-5 & P0-2：将 TPM/RPM 预扣与校准下沉至真正发起 LLM 的回调内部（Replay 命中零限流损耗）；
+                // 命中可重试限流/429 时泊车并投递 PreciseDelayScheduler，绝不直接判死 FAILED！
+                llmOutcome = stepExecutor.executeLlmTurnDurable(
+                        runId, epoch, stepSeq, "llm", "turn=" + turnIndex,
+                        () -> invokeLlmWithRateLimitAndBackpressure(
+                                request.serviceName(), runId, stepKey, turnIndex, estimatedTokens, tokenBudget,
+                                new Prompt(snapshotMessages, chatOptions)
+                        )
+                );
+            } catch (TokenBudgetExceededException ex) {
                 return finishRun(runId, request.fingerprint(), epoch, status, RunStatus.FAILED,
                         stepSeq, totalPromptTokens, totalCompletionTokens, startNs,
-                        null, null, null, null, reserve.reasonCode());
+                        null, null, null, null, "TOKEN_BUDGET_EXCEEDED");
+            } catch (RetryableRateLimitException ex) {
+                // Poison-Pill 熔断：防止上游永久 429（如欠费）导致任务无限泊车重跑
+                if (epoch >= 12L) {
+                    log.error("[AegisOps] Run {} exceeded max rate-limit retry epochs ({}); failing permanently", runId, epoch);
+                    return finishRun(runId, request.fingerprint(), epoch, status, RunStatus.FAILED,
+                            stepSeq, totalPromptTokens, totalCompletionTokens, startNs,
+                            null, null, null, null, "RATE_LIMIT_RETRIES_EXHAUSTED");
+                }
+                log.warn("[AegisOps] Run {} parked for delayed retry: reason={} retryAfterMs={} epoch={}",
+                        runId, ex.getReasonCode(), ex.getRetryAfterMs(), epoch);
+                Instant triggerAt = Instant.now().plusMillis(ex.getRetryAfterMs());
+                String reason = "RETRY_SCHEDULED:" + ex.getReasonCode();
+                runRepo.parkForDelayedRetryFenced(runId, epoch, triggerAt, reason);
+                delayScheduler.scheduleDelayedDispatch(runId, ex.getRetryAfterMs());
+                publishSse(runId, epoch, "RATE_LIMITED_RETRY_SCHEDULED", Map.of(
+                        "reason", ex.getReasonCode(), "retryAfterMs", ex.getRetryAfterMs()
+                ));
+                return runRepo.findById(runId).map(this::buildReportFromDb)
+                        .orElseThrow(() -> new IllegalStateException("Run missing after parking: " + runId));
             }
 
-            WriteAheadStepExecutor.StepOutcome<WriteAheadStepExecutor.CachedLlmTurn> llmOutcome =
-                    stepExecutor.executeLlmTurnDurable(
-                            runId, epoch, stepSeq, "llm", "turn=" + turn,
-                            () -> invokeLlmFresh(new Prompt(snapshotMessages, chatOptions))
-                    );
-
             int actualTurnTokens = llmOutcome.promptTokens() + llmOutcome.completionTokens();
-            tokenRateLimiter.reconcile(
-                    request.serviceName(), runId, stepKey, reserve.minuteBucket(),
-                    llmOutcome.replayed() ? 0 : actualTurnTokens
-            );
-
             WriteAheadStepExecutor.CachedLlmTurn llmTurn = llmOutcome.value();
             totalPromptTokens += llmOutcome.promptTokens();
             totalCompletionTokens += llmOutcome.completionTokens();
@@ -336,17 +363,23 @@ public class HybridAgentEngine {
 
                 if (eval.decision() == PolicyGuard.DecisionType.REQUIRE_APPROVAL) {
                     log.info("[AegisOps] Run {} intercepted high-risk tool={} -> WAITING_APPROVAL", runId, toolName);
-                    String approvalId = "apr-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
                     Instant now = Instant.now();
                     String reason = extractReasonOrDefault(argsJson, eval.message());
 
-                    AgentApprovalEntity approvalEntity = new AgentApprovalEntity(
-                            approvalId, runId, stepSeq, subKey, eval.riskLevel(),
-                            toolName, argsJson, idemKey, reason,
-                            ApprovalDecision.PENDING, null, null,
-                            now.plusSeconds(approvalTimeoutSeconds), null, now
-                    );
-                    approvalRepo.insert(approvalEntity);
+                    // 幂等复用：防止“插入审批单后、更新 agent_run=WAITING_APPROVAL 前崩溃”重跑时撞 uk_approval_idem
+                    AgentApprovalEntity approvalEntity = approvalRepo.findByIdempotencyKey(idemKey)
+                            .orElseGet(() -> {
+                                String newId = "apr-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+                                AgentApprovalEntity created = new AgentApprovalEntity(
+                                        newId, runId, stepSeq, subKey, eval.riskLevel(),
+                                        toolName, argsJson, idemKey, reason,
+                                        ApprovalDecision.PENDING, null, null,
+                                        now.plusSeconds(approvalTimeoutSeconds), null, now
+                                );
+                                approvalRepo.insert(created);
+                                return created;
+                            });
+                    String approvalId = approvalEntity.approvalId();
 
                     checkpointRepo.saveCheckpointFenced(
                             runId, stepSeq, epoch, "WAITING_APPROVAL",
@@ -467,7 +500,19 @@ public class HybridAgentEngine {
                 });
     }
 
-    private WriteAheadStepExecutor.CachedLlmTurn invokeLlmFresh(Prompt prompt) {
+    private WriteAheadStepExecutor.CachedLlmTurn invokeLlmWithRateLimitAndBackpressure(
+            String tenantKey, String runId, String stepKey, int attempt, int estimatedTokens, int tokenBudget, Prompt prompt
+    ) {
+        LlmTokenRateLimiter.ReserveDecision reserve = tokenRateLimiter.reserve(
+                tenantKey, runId, stepKey, estimatedTokens, tokenBudget
+        );
+        if (!reserve.allowed()) {
+            if ("RUN_BUDGET_EXCEEDED".equals(reserve.reasonCode())) {
+                throw new TokenBudgetExceededException("Run token budget exceeded for run=" + runId);
+            }
+            throw new RetryableRateLimitException(reserve.reasonCode(), reserve.retryAfterMs());
+        }
+
         acquirePermit();
         try {
             ChatResponse chatResponse = chatModel.call(prompt);
@@ -478,6 +523,8 @@ public class HybridAgentEngine {
                 promptTok = usage.getPromptTokens() != null ? usage.getPromptTokens() : 0;
                 completionTok = usage.getCompletionTokens() != null ? usage.getCompletionTokens() : 0;
             }
+            tokenRateLimiter.reconcile(tenantKey, runId, stepKey, reserve.minuteBucket(), promptTok + completionTok);
+
             AssistantMessage out = chatResponse.getResult().getOutput();
             List<WriteAheadStepExecutor.CachedToolCall> toolCalls = out.hasToolCalls()
                     ? out.getToolCalls().stream()
@@ -485,9 +532,29 @@ public class HybridAgentEngine {
                     .toList()
                     : List.of();
             return new WriteAheadStepExecutor.CachedLlmTurn(out.getText(), toolCalls, promptTok, completionTok);
+        } catch (RuntimeException ex) {
+            // 调用失败立即退还预扣额度，杜绝限流/异常期间 Token 配额泄漏
+            tokenRateLimiter.reconcile(tenantKey, runId, stepKey, reserve.minuteBucket(), 0);
+            if (isUpstreamRateLimitError(ex)) {
+                long backoffMs = delayScheduler.computeExponentialBackoffWithJitterMs(attempt, 1000L, 30_000L);
+                throw new RetryableRateLimitException("UPSTREAM_LLM_429", backoffMs);
+            }
+            throw ex;
         } finally {
             ioSemaphore.release();
         }
+    }
+
+    private boolean isUpstreamRateLimitError(Throwable ex) {
+        Throwable cur = ex;
+        while (cur != null) {
+            String msg = cur.getMessage();
+            if (msg != null && (msg.contains("429") || msg.contains("Too Many Requests") || msg.contains("rate_limit"))) {
+                return true;
+            }
+            cur = cur.getCause();
+        }
+        return false;
     }
 
     private String invokeToolWithBackpressure(String toolName, String argsJson) {

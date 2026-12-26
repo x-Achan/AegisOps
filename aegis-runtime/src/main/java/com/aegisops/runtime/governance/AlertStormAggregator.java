@@ -31,6 +31,7 @@ public class AlertStormAggregator {
     private final StringRedisTemplate redisTemplate;
     private final DefaultRedisScript<List> acquireScript;
     private final DefaultRedisScript<Long> confirmScript;
+    private final DefaultRedisScript<Long> releaseScript;
     private final boolean redisEnabled;
     private final long pendingTtlSeconds;
     private final long activeWindowSeconds;
@@ -53,6 +54,10 @@ public class AlertStormAggregator {
         this.confirmScript = new DefaultRedisScript<>();
         this.confirmScript.setLocation(new ClassPathResource("lua/alert_storm_confirm.lua"));
         this.confirmScript.setResultType(Long.class);
+
+        this.releaseScript = new DefaultRedisScript<>();
+        this.releaseScript.setLocation(new ClassPathResource("lua/alert_storm_release.lua"));
+        this.releaseScript.setResultType(Long.class);
     }
 
     public AcquireResult tryAcquirePending(String fingerprint) {
@@ -88,15 +93,13 @@ public class AlertStormAggregator {
         return ok != null && ok == 1L;
     }
 
-    public void releasePending(String fingerprint, String pendingToken) {
+    public boolean releasePending(String fingerprint, String pendingToken) {
         if (!redisEnabled) {
-            return;
+            return true;
         }
-        String key = windowKey(fingerprint);
-        String cur = redisTemplate.opsForValue().get(key);
-        if (("PENDING:" + pendingToken).equals(cur)) {
-            redisTemplate.delete(List.of(key, countKey(fingerprint)));
-        }
+        List<String> keys = List.of(windowKey(fingerprint), countKey(fingerprint));
+        Long released = redisTemplate.execute(releaseScript, keys, pendingToken);
+        return released != null && released == 1L;
     }
 
     public long currentMergedCount(String fingerprint) {
