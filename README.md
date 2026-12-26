@@ -36,7 +36,7 @@ AegisOps/
 
 ## 快速启动与体验
 
-### 1. 一键运行全量 29 项测试（含 6 组基准压测 + 64 条 Golden Eval + 真实 Redis/Kafka 测试）
+### 1. 一键运行全量 31 项自动化测试（含 6 组基准压测 + 64 条 Golden Eval + 真实 Redis/Kafka 测试）
 ```powershell
 $env:JAVA_HOME="D:\work_software\Java\jdk-21"
 & "D:\work_software\JetBrains\IntelliJ IDEA Community Edition 2025.2.5\plugins\maven\lib\maven3\bin\mvn.cmd" test
@@ -52,7 +52,28 @@ $env:JAVA_HOME="D:\work_software\Java\jdk-21"
 
 ---
 
-## 学习文档与面试资料导航
+## 《AegisOps 生产级持久化 AI Agent 深度实战手册》（推荐按序精读）
+
+> 面向拥有基础 Java / Spring Boot / MySQL / Redis 知识的开发者，按**4 卷 10 篇（专栏级深度）**结合仓库真实源码、SQL、Lua 脚本与 IDEA 断点路线逐层剖析。
+
+- **导读与第一卷：工程地基与 AI 协议层（✅ 已发布）**
+  - [00-全书导读与学习地图](docs/handbook/00-全书导读与学习地图.md)
+  - [01-Maven多模块工程与系统全貌](docs/handbook/01-Maven多模块工程与系统全貌.md)
+  - [02-SpringAI与MCP协议深度剖析](docs/handbook/02-SpringAI与MCP协议深度剖析.md)
+- **第二卷：Agent 编排内核与安全护轨（⏳ Batch 2 规划中）**
+  - `03-混合编排引擎与JDK21虚拟线程并发.md`
+  - `04-安全护轨PolicyGuard与Canonical幂等.md`
+- **第三卷：持久化运行时与高并发基础设施（⏳ Batch 3 规划中）**
+  - `05-MySQL持久化状态机与FencingToken防脑裂.md`
+  - `06-Redis高阶实战-Lua治理与非阻塞SSE.md`
+  - `07-Kafka异步调度与Docker零挂载安全沙箱.md`
+- **第四卷：混沌评测、真机联调与大厂面试通关（⏳ Batch 4 规划中）**
+  - `08-混沌压测-64条Eval与DeepSeek真机联调.md`
+  - `09-AegisOps面试问答全集(qa-aegisops).md`
+
+---
+
+## 研发过程记录与架构决策（ADR）
 
 - [00-项目蓝图与两轮深度Review](docs/00-项目蓝图与两轮深度Review.md)
 - [01-架构与模块导读](docs/01-架构与模块导读.md)
