@@ -49,7 +49,10 @@ class HybridAgentEngineIntegrationTest {
         mockApp.setDefaultProperties(Map.of(
                 "server.port", "0",
                 "server.shutdown", "immediate",
-                "spring.autoconfigure.exclude", "org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration",
+                "spring.autoconfigure.exclude",
+                "org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration,"
+                        + "org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration,"
+                        + "org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration",
                 "spring.ai.openai.api-key", "unused-in-mock-server",
                 "spring.ai.mcp.client.enabled", "false",
                 "spring.ai.mcp.server.enabled", "false"
@@ -61,7 +64,10 @@ class HybridAgentEngineIntegrationTest {
         mcpApp.setDefaultProperties(Map.ofEntries(
                 Map.entry("server.port", "0"),
                 Map.entry("server.shutdown", "immediate"),
-                Map.entry("spring.autoconfigure.exclude", "org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration"),
+                Map.entry("spring.autoconfigure.exclude",
+                        "org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration,"
+                                + "org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration,"
+                                + "org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration"),
                 Map.entry("spring.ai.openai.api-key", "unused-in-mcp-server"),
                 Map.entry("spring.ai.mcp.client.enabled", "false"),
                 Map.entry("spring.ai.mcp.server.enabled", "true"),

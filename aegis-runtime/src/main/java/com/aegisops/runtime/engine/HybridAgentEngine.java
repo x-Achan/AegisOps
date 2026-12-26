@@ -7,9 +7,13 @@ import com.aegisops.common.model.IncidentRequest;
 import com.aegisops.common.model.PendingApproval;
 import com.aegisops.common.model.StepTrace;
 import com.aegisops.common.util.IdempotencyKeyGenerator;
+import com.aegisops.runtime.async.AgentTraceEvent;
+import com.aegisops.runtime.async.TraceEventPipeline;
 import com.aegisops.runtime.durable.*;
+import com.aegisops.runtime.governance.LlmTokenRateLimiter;
 import com.aegisops.runtime.guard.PolicyGuard;
 import com.aegisops.runtime.persistence.*;
+import com.aegisops.runtime.sse.SseEventPublisher;
 import com.aegisops.runtime.tool.ToolInvoker;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -67,6 +71,9 @@ public class HybridAgentEngine {
     private final LeaseManager leaseManager;
     private final WriteAheadStepExecutor stepExecutor;
     private final CrashFaultInjector crashFaultInjector;
+    private final SseEventPublisher ssePublisher;
+    private final LlmTokenRateLimiter tokenRateLimiter;
+    private final TraceEventPipeline tracePipeline;
     private final long triageToolTimeoutMs;
     private final long approvalTimeoutSeconds;
 
@@ -84,6 +91,9 @@ public class HybridAgentEngine {
             LeaseManager leaseManager,
             WriteAheadStepExecutor stepExecutor,
             CrashFaultInjector crashFaultInjector,
+            SseEventPublisher ssePublisher,
+            LlmTokenRateLimiter tokenRateLimiter,
+            TraceEventPipeline tracePipeline,
             @Value("${aegis.runtime.triage-tool-timeout-ms:3000}") long triageToolTimeoutMs,
             @Value("${aegis.runtime.approval-timeout-seconds:900}") long approvalTimeoutSeconds
     ) {
@@ -100,6 +110,9 @@ public class HybridAgentEngine {
         this.leaseManager = leaseManager;
         this.stepExecutor = stepExecutor;
         this.crashFaultInjector = crashFaultInjector;
+        this.ssePublisher = ssePublisher;
+        this.tokenRateLimiter = tokenRateLimiter;
+        this.tracePipeline = tracePipeline;
         this.triageToolTimeoutMs = triageToolTimeoutMs;
         this.approvalTimeoutSeconds = approvalTimeoutSeconds;
     }
@@ -195,6 +208,7 @@ public class HybridAgentEngine {
                     "TRIAGING", 1, run.tokensUsed(), null, null, null, false
             );
             status = RunStatus.TRIAGING;
+            publishSse(runId, epoch, "TRIAGING_STARTED", Map.of("service", request.serviceName(), "title", request.title()));
         }
 
         // 阶段一：确定性 Workflow 并行初筛（预分配确定性 subKey，支持单分支崩溃增量 Replay）
@@ -252,15 +266,36 @@ public class HybridAgentEngine {
             }
 
             List<Message> snapshotMessages = new ArrayList<>(messages);
+            String stepKey = "step-" + stepSeq;
+            int estimatedTokens = Math.max(256, snapshotMessages.toString().length() / 3 + 512);
+            LlmTokenRateLimiter.ReserveDecision reserve = tokenRateLimiter.reserve(
+                    request.serviceName(), runId, stepKey, estimatedTokens, tokenBudget
+            );
+            if (!reserve.allowed()) {
+                return finishRun(runId, request.fingerprint(), epoch, status, RunStatus.FAILED,
+                        stepSeq, totalPromptTokens, totalCompletionTokens, startNs,
+                        null, null, null, null, reserve.reasonCode());
+            }
+
             WriteAheadStepExecutor.StepOutcome<WriteAheadStepExecutor.CachedLlmTurn> llmOutcome =
                     stepExecutor.executeLlmTurnDurable(
                             runId, epoch, stepSeq, "llm", "turn=" + turn,
                             () -> invokeLlmFresh(new Prompt(snapshotMessages, chatOptions))
                     );
 
+            int actualTurnTokens = llmOutcome.promptTokens() + llmOutcome.completionTokens();
+            tokenRateLimiter.reconcile(
+                    request.serviceName(), runId, stepKey, reserve.minuteBucket(),
+                    llmOutcome.replayed() ? 0 : actualTurnTokens
+            );
+
             WriteAheadStepExecutor.CachedLlmTurn llmTurn = llmOutcome.value();
             totalPromptTokens += llmOutcome.promptTokens();
             totalCompletionTokens += llmOutcome.completionTokens();
+            publishSse(runId, epoch, "LLM_TURN_COMPLETED", Map.of(
+                    "stepSeq", stepSeq, "replayed", llmOutcome.replayed(),
+                    "hasToolCalls", llmTurn.hasToolCalls(), "tokens", actualTurnTokens
+            ));
 
             if (!llmTurn.hasToolCalls()) {
                 ParsedDiagnosis parsed = parseDiagnosisJson(llmTurn.text());
@@ -497,7 +532,31 @@ public class HybridAgentEngine {
                 currentStep, promptTokens + completionTokens,
                 terminationReason, toJson(report), null, true
         );
+
+        String sseEventType = switch (toStatus) {
+            case WAITING_APPROVAL -> "APPROVAL_REQUIRED";
+            case COMPLETED -> "RUN_COMPLETED";
+            case CANCELLED -> "RUN_CANCELLED";
+            default -> "RUN_FAILED";
+        };
+        publishSse(runId, epoch, sseEventType, Map.of(
+                "status", toStatus.name(),
+                "terminationReason", terminationReason != null ? terminationReason : "",
+                "totalTokens", promptTokens + completionTokens
+        ));
+        tracePipeline.publish(new AgentTraceEvent(
+                runId, fingerprint, sseEventType, toStatus.name(),
+                promptTokens, completionTokens, report.durationMs(), terminationReason, Instant.now()
+        ));
         return report;
+    }
+
+    private void publishSse(String runId, long epoch, String eventType, Map<String, Object> payload) {
+        try {
+            ssePublisher.publish(runId, epoch, eventType, toJson(payload));
+        } catch (Exception ex) {
+            log.debug("[SSE] Non-fatal publish error for run={}: {}", runId, ex.getMessage());
+        }
     }
 
     private DiagnosisReport buildReportFromDb(AgentRunEntity run) {

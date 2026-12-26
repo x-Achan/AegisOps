@@ -12,6 +12,12 @@ spring:
       schema-locations: classpath:db/migration/V1__init_schema.sql
 
 aegis:
+  redis:
+    enabled: false
+  kafka:
+    enabled: false
+  sandbox:
+    docker-enabled: false
   runtime:
     reconciler-enabled: false
     lease-duration-ms: 10000
