@@ -1,0 +1,15 @@
+server:
+  port: ${AEGIS_MCP_TARGET_PORT:18082}
+
+spring:
+  application:
+    name: aegis-mcp-target
+  ai:
+    mcp:
+      server:
+        name: zhiguang-target-mcp
+        version: 1.0.0
+        protocol: STREAMABLE
+        type: SYNC
+        streamable-http:
+          mcp-endpoint: /mcp

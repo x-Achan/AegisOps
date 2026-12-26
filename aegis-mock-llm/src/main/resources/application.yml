@@ -1,0 +1,15 @@
+server:
+  port: ${AEGIS_MOCK_LLM_PORT:18081}
+
+spring:
+  application:
+    name: aegis-mock-llm
+  threads:
+    virtual:
+      enabled: true
+
+aegis:
+  mock:
+    default-ttft-ms: 0
+    default-tpot-ms: 0
+    default-fail-rate-429: 0.0

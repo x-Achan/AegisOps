@@ -1,0 +1,34 @@
+server:
+  port: ${AEGIS_RUNTIME_PORT:18080}
+
+spring:
+  application:
+    name: aegis-runtime
+  ai:
+    openai:
+      # 默认直连本地 Mock LLM；配置环境变量 AEGIS_LLM_BASE_URL / AEGIS_LLM_API_KEY 可无缝切换 DeepSeek / Qwen / OpenAI
+      base-url: ${AEGIS_LLM_BASE_URL:http://localhost:18081}
+      api-key: ${AEGIS_LLM_API_KEY:mock-api-key}
+      chat:
+        options:
+          model: ${AEGIS_LLM_MODEL:aegis-mock-v1}
+          temperature: 0.1
+    mcp:
+      client:
+        enabled: ${AEGIS_MCP_ENABLED:true}
+        name: aegis-runtime-mcp-client
+        version: 1.0.0
+        request-timeout: 10s
+        type: SYNC
+        streamable-http:
+          connections:
+            zhiguangTarget:
+              url: ${AEGIS_MCP_TARGET_URL:http://localhost:18082}
+              endpoint: /mcp
+        toolcallback:
+          enabled: true
+
+aegis:
+  runtime:
+    triage-tool-timeout-ms: 3000
+    max-concurrent-io-calls: 64
