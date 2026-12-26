@@ -63,10 +63,10 @@ $env:JAVA_HOME="D:\work_software\Java\jdk-21"
 - **第二卷：Agent 编排内核与安全护轨（✅ 已发布）**
   - [03-混合编排引擎与JDK21虚拟线程并发](docs/handbook/03-混合编排引擎与JDK21虚拟线程并发.md)
   - [04-安全护轨PolicyGuard与Canonical幂等](docs/handbook/04-安全护轨PolicyGuard与Canonical幂等.md)
-- **第三卷：持久化运行时与高并发基础设施（⏳ Batch 3 规划中）**
-  - `05-MySQL持久化状态机与FencingToken防脑裂.md`
-  - `06-Redis高阶实战-Lua治理与非阻塞SSE.md`
-  - `07-Kafka异步调度与Docker零挂载安全沙箱.md`
+- **第三卷：持久化运行时与高并发基础设施（✅ 已发布）**
+  - [05-MySQL持久化状态机与FencingToken防脑裂](docs/handbook/05-MySQL持久化状态机与FencingToken防脑裂.md)
+  - [06-Redis高阶实战-Lua治理与非阻塞SSE](docs/handbook/06-Redis高阶实战-Lua治理与非阻塞SSE.md)
+  - [07-Kafka异步调度与Docker零挂载安全沙箱](docs/handbook/07-Kafka异步调度与Docker零挂载安全沙箱.md)
 - **第四卷：混沌评测、真机联调与大厂面试通关（⏳ Batch 4 规划中）**
   - `08-混沌压测-64条Eval与DeepSeek真机联调.md`
   - `09-AegisOps面试问答全集(qa-aegisops).md`
