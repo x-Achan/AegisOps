@@ -67,9 +67,9 @@ $env:JAVA_HOME="D:\work_software\Java\jdk-21"
   - [05-MySQL持久化状态机与FencingToken防脑裂](docs/handbook/05-MySQL持久化状态机与FencingToken防脑裂.md)
   - [06-Redis高阶实战-Lua治理与非阻塞SSE](docs/handbook/06-Redis高阶实战-Lua治理与非阻塞SSE.md)
   - [07-Kafka异步调度与Docker零挂载安全沙箱](docs/handbook/07-Kafka异步调度与Docker零挂载安全沙箱.md)
-- **第四卷：混沌评测、真机联调与大厂面试通关（⏳ Batch 4 规划中）**
-  - `08-混沌压测-64条Eval与DeepSeek真机联调.md`
-  - `09-AegisOps面试问答全集(qa-aegisops).md`
+- **第四卷：混沌评测、真机联调与大厂面试通关（✅ 已发布）**
+  - [08-混沌压测-64条Eval与DeepSeek真机联调](docs/handbook/08-混沌压测-64条Eval与DeepSeek真机联调.md)
+  - [09-AegisOps面试问答全集(qa-aegisops)](docs/handbook/09-AegisOps面试问答全集(qa-aegisops).md)
 
 ---
 
