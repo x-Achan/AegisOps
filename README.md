@@ -60,9 +60,9 @@ $env:JAVA_HOME="D:\work_software\Java\jdk-21"
   - [00-全书导读与学习地图](docs/handbook/00-全书导读与学习地图.md)
   - [01-Maven多模块工程与系统全貌](docs/handbook/01-Maven多模块工程与系统全貌.md)
   - [02-SpringAI与MCP协议深度剖析](docs/handbook/02-SpringAI与MCP协议深度剖析.md)
-- **第二卷：Agent 编排内核与安全护轨（⏳ Batch 2 规划中）**
-  - `03-混合编排引擎与JDK21虚拟线程并发.md`
-  - `04-安全护轨PolicyGuard与Canonical幂等.md`
+- **第二卷：Agent 编排内核与安全护轨（✅ 已发布）**
+  - [03-混合编排引擎与JDK21虚拟线程并发](docs/handbook/03-混合编排引擎与JDK21虚拟线程并发.md)
+  - [04-安全护轨PolicyGuard与Canonical幂等](docs/handbook/04-安全护轨PolicyGuard与Canonical幂等.md)
 - **第三卷：持久化运行时与高并发基础设施（⏳ Batch 3 规划中）**
   - `05-MySQL持久化状态机与FencingToken防脑裂.md`
   - `06-Redis高阶实战-Lua治理与非阻塞SSE.md`
