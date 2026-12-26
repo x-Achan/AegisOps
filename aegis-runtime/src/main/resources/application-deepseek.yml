@@ -1,0 +1,10 @@
+# DeepSeek OpenAI-compatible profile (activate via --spring.profiles.active=deepseek)
+spring:
+  ai:
+    openai:
+      base-url: ${AEGIS_LLM_BASE_URL:https://api.deepseek.com}
+      api-key: ${AEGIS_LLM_API_KEY}
+      chat:
+        options:
+          model: ${AEGIS_LLM_MODEL:deepseek-chat}
+          temperature: 0.1

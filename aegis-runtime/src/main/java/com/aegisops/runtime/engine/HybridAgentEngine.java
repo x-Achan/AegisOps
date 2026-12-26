@@ -635,8 +635,9 @@ public class HybridAgentEngine {
         if (rawText == null || rawText.isBlank()) {
             return new ParsedDiagnosis("Unknown", "", "");
         }
+        String candidate = stripMarkdownCodeFence(rawText);
         try {
-            JsonNode node = objectMapper.readTree(rawText);
+            JsonNode node = objectMapper.readTree(candidate);
             return new ParsedDiagnosis(
                     node.path("rootCause").asText(rawText),
                     node.path("evidenceSummary").asText(""),
@@ -647,13 +648,38 @@ public class HybridAgentEngine {
         }
     }
 
+    /**
+     * 生产级容错：真实大模型（如 DeepSeek / Qwen / GPT）即使要求返回纯 JSON，也经常外包 ```json ... ``` 代码块。
+     */
+    private String stripMarkdownCodeFence(String text) {
+        String trimmed = text.trim();
+        if (trimmed.startsWith("```")) {
+            int firstNewline = trimmed.indexOf('\n');
+            if (firstNewline > 0) {
+                trimmed = trimmed.substring(firstNewline + 1);
+            }
+            int lastFence = trimmed.lastIndexOf("```");
+            if (lastFence >= 0) {
+                trimmed = trimmed.substring(0, lastFence);
+            }
+            trimmed = trimmed.trim();
+        }
+        int start = trimmed.indexOf('{');
+        int end = trimmed.lastIndexOf('}');
+        if (start >= 0 && end > start) {
+            return trimmed.substring(start, end + 1);
+        }
+        return trimmed;
+    }
+
     private String extractReasonOrDefault(String argsJson, String fallback) {
         try {
             JsonNode node = objectMapper.readTree(argsJson);
             String reason = node.path("reason").asText("");
-            return reason.isBlank() ? fallback : reason;
+            String chosen = reason.isBlank() ? fallback : reason;
+            return abbreviate(chosen, 2000);
         } catch (Exception e) {
-            return fallback;
+            return abbreviate(fallback, 2000);
         }
     }
 

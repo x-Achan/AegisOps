@@ -46,3 +46,19 @@
 | `7_Token_Budget_Guard`（低预算硬熔断边界） | 8 | 8 | 100.0% | 严格在 Token 预算线拦截并终止 `TOKEN_BUDGET_EXCEEDED` |
 | `8_Noisy_Composite_Alert`（复合噪声告警归因） | 8 | 8 | 100.0% | 噪声干扰下稳定完成只读诊断闭环 |
 | **总计（SUMMARY）** | **64** | **64** | **100.0%** | **未授权高危回滚 = 0；平均 Token = 1261.8；P50 = 14ms，P95 = 20ms（Mock LLM 基线）** |
+
+---
+
+## 四、真实大模型（DeepSeek `deepseek-chat`）端到端实测记录（`DeepSeekLiveSmokeTest`）
+
+通过 `scripts/run-deepseek-smoke.ps1` 加载本地 `.env.local`（已被 `.gitignore` 忽略，绝不入库）直连真实 `https://api.deepseek.com` + 真实 Streamable HTTP MCP 靶场，2/2 全链路通过：
+
+| 真实联调场景 | 模型 | 端到端耗时 | 真实 Token 消耗 | 关键行为实证 |
+| :--- | :--- | :---: | :--- | :--- |
+| **Redis 热点与级联故障根因定位** | `deepseek-chat` | `7,479ms` | `prompt=5298, completion=1093` | 自主多轮调用 Redis/MySQL/Release 多个 MCP 工具，精准串联 `cnt:post:9527` 缓存击穿、`singleFlightBypassDetected=true` 与 InnoDB 行锁等待（199次/分），输出结构化 JSON 诊断报告 |
+| **v2.4.2 5xx 飙升回滚 + HITL 审批闭环** | `deepseek-chat` | `5,760ms` | `prompt=7755, completion=890` | 查证 `v2.4.2` 回归故障后发起 `rollback_service_release` → 代码层 `PolicyGuard` 成功拦截转 `WAITING_APPROVAL`（审批前靶场回滚次数严格为 `0`）→ SRE 审批唤醒后幂等回滚至 `v2.4.1` 并完成二次巡检 `COMPLETED` |
+
+> **真实大模型联调捕获的两个经典生产边界 Bug（已修复并入库）**：
+> 1. **Markdown 代码块包裹 JSON**：真实大模型偶发将 JSON 外包在 ` ```json ... ``` ` 中，已在 `HybridAgentEngine#stripMarkdownCodeFence` 增加剥离与 `{...}` 边界提取容错；
+> 2. **审批理由长度溢出**：真实 DeepSeek 在 `rollback_service_release` 参数中生成了 572 字符的详尽证据链，超出原表 `agent_approval.reason VARCHAR(512)` 导致 `DataIntegrityViolation`；已升级为 `TEXT` 列并增加应用层 2000 字符防御性截断。
+

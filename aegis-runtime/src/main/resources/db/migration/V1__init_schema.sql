@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS agent_approval (
     proposed_tool      VARCHAR(128) NOT NULL,
     proposed_args_json TEXT         NOT NULL,
     idempotency_key    VARCHAR(128) NOT NULL,
-    reason             VARCHAR(512) NOT NULL,
+    reason             TEXT         NOT NULL,
     decision           VARCHAR(32)  NOT NULL DEFAULT 'PENDING',
     approver           VARCHAR(64)           DEFAULT NULL,
     comment            VARCHAR(512)          DEFAULT NULL,
