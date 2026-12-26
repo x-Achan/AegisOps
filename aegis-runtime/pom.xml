@@ -28,6 +28,15 @@
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
         <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jdbc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.mysql</groupId>
+            <artifactId>mysql-connector-j</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-starter-model-openai</artifactId>
         </dependency>
@@ -36,7 +45,12 @@
             <artifactId>spring-ai-starter-mcp-client</artifactId>
         </dependency>
 
-        <!-- Test scope: real embedded Mock LLM + real embedded Streamable HTTP MCP Target -->
+        <!-- Test scope: H2 (MySQL compatibility mode) + real embedded Mock LLM & Streamable HTTP MCP Target -->
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>com.aegisops</groupId>
             <artifactId>aegis-mock-llm</artifactId>

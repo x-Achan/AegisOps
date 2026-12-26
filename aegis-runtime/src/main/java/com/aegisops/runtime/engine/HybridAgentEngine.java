@@ -1,24 +1,21 @@
 package com.aegisops.runtime.engine;
 
+import com.aegisops.common.enums.ApprovalDecision;
 import com.aegisops.common.enums.RunStatus;
-import com.aegisops.common.enums.StepExecStatus;
-import com.aegisops.common.enums.StepType;
 import com.aegisops.common.model.DiagnosisReport;
 import com.aegisops.common.model.IncidentRequest;
 import com.aegisops.common.model.PendingApproval;
 import com.aegisops.common.model.StepTrace;
 import com.aegisops.common.util.IdempotencyKeyGenerator;
+import com.aegisops.runtime.durable.*;
 import com.aegisops.runtime.guard.PolicyGuard;
+import com.aegisops.runtime.persistence.*;
 import com.aegisops.runtime.tool.ToolInvoker;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.ai.chat.messages.AssistantMessage;
-import org.springframework.ai.chat.messages.Message;
-import org.springframework.ai.chat.messages.SystemMessage;
-import org.springframework.ai.chat.messages.ToolResponseMessage;
-import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.messages.*;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -29,19 +26,18 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * AegisOps 核心混合编排引擎（Phase 1 MVP：Workflow 确定性初筛 + 自研 ReAct Agent 循环）。
+ * AegisOps Durable Hybrid Agent Engine（Phase 2：MySQL 持久化状态机 + Checkpoint + Fencing Token + Write-Ahead Replay）。
  * <p>
- * 关键架构设计要点：
- * 1. 显式关闭 Spring AI 内部自动工具循环（internalToolExecutionEnabled = false），
- *    将状态流转、PolicyGuard 拦截、死循环熔断、幂等键生成与预算管控的 100% 控制权留在自研 Runtime；
- * 2. 初筛阶段（TRIAGING）通过 JDK 21 虚拟线程 + CompletableFuture 并行扇出多路只读证据，
- *    支持单工具超时优雅降级（Partial Failure），并预分配确定性 (stepSeq, subKey)；
- * 3. 日志数据强制包裹在 <untrusted_log_data> 隔离边界内，结合代码层 PolicyGuard 形成纵深防御。
+ * 架构演进亮点：
+ * 1. 所有状态转移、Checkpoint 与步骤日志均持久化到 MySQL 4 张核心表，严格禁止在 DB 事务内执行 LLM/MCP 网络 I/O；
+ * 2. 每次执行或恢复均通过 LeaseManager 原子抢占租约并递增 epoch（Fencing Token），杜绝 GC 暂停脑裂写脏；
+ * 3. 基于 (run_id, step_seq, sub_key) 实现并行分支与 LLM 轮次的确定性增量 Replay，崩溃重启零重复扣费；
+ * 4. 高危 L2 写动作挂起落盘 agent_approval，审批唤醒后采用 Write-Ahead 两阶段幂等执行 + 下游状态反查 + VERIFYING 二次巡检闭环。
  */
 @Service
 public class HybridAgentEngine {
@@ -64,10 +60,15 @@ public class HybridAgentEngine {
     private final ObjectMapper objectMapper;
     private final ExecutorService ioVirtualExecutor;
     private final Semaphore ioSemaphore;
+    private final AgentRunRepository runRepo;
+    private final AgentCheckpointRepository checkpointRepo;
+    private final AgentStepLogRepository stepLogRepo;
+    private final AgentApprovalRepository approvalRepo;
+    private final LeaseManager leaseManager;
+    private final WriteAheadStepExecutor stepExecutor;
+    private final CrashFaultInjector crashFaultInjector;
     private final long triageToolTimeoutMs;
-
-    /** Phase 1 内存运行台账（Phase 2 将无缝切换为 MySQL agent_run / checkpoint / step_log 持久化） */
-    private final ConcurrentHashMap<String, DiagnosisReport> runStore = new ConcurrentHashMap<>();
+    private final long approvalTimeoutSeconds;
 
     public HybridAgentEngine(
             ChatModel chatModel,
@@ -76,7 +77,15 @@ public class HybridAgentEngine {
             ObjectMapper objectMapper,
             @Qualifier("ioVirtualExecutor") ExecutorService ioVirtualExecutor,
             @Qualifier("ioConcurrencySemaphore") Semaphore ioSemaphore,
-            @Value("${aegis.runtime.triage-tool-timeout-ms:3000}") long triageToolTimeoutMs
+            AgentRunRepository runRepo,
+            AgentCheckpointRepository checkpointRepo,
+            AgentStepLogRepository stepLogRepo,
+            AgentApprovalRepository approvalRepo,
+            LeaseManager leaseManager,
+            WriteAheadStepExecutor stepExecutor,
+            CrashFaultInjector crashFaultInjector,
+            @Value("${aegis.runtime.triage-tool-timeout-ms:3000}") long triageToolTimeoutMs,
+            @Value("${aegis.runtime.approval-timeout-seconds:900}") long approvalTimeoutSeconds
     ) {
         this.chatModel = chatModel;
         this.toolInvoker = toolInvoker;
@@ -84,114 +93,198 @@ public class HybridAgentEngine {
         this.objectMapper = objectMapper;
         this.ioVirtualExecutor = ioVirtualExecutor;
         this.ioSemaphore = ioSemaphore;
+        this.runRepo = runRepo;
+        this.checkpointRepo = checkpointRepo;
+        this.stepLogRepo = stepLogRepo;
+        this.approvalRepo = approvalRepo;
+        this.leaseManager = leaseManager;
+        this.stepExecutor = stepExecutor;
+        this.crashFaultInjector = crashFaultInjector;
         this.triageToolTimeoutMs = triageToolTimeoutMs;
+        this.approvalTimeoutSeconds = approvalTimeoutSeconds;
     }
 
+    /**
+     * 创建新的持久化诊断任务并立即驱动执行。
+     */
     public DiagnosisReport diagnose(IncidentRequest request) {
-        long startNs = System.nanoTime();
+        String runId = createRun(request);
+        return executeRun(runId);
+    }
+
+    /**
+     * 仅持久化创建 Run（便于并发/故障演练测试先拿到 runId）。
+     */
+    public String createRun(IncidentRequest request) {
         String runId = "run-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-        List<StepTrace> traces = new ArrayList<>();
-        AtomicInteger totalPromptTokens = new AtomicInteger(0);
-        AtomicInteger totalCompletionTokens = new AtomicInteger(0);
-        Set<String> seenToolSignatures = new HashSet<>();
+        Instant now = Instant.now();
+        AgentRunEntity entity = new AgentRunEntity(
+                runId,
+                request.fingerprint(),
+                request.serviceName(),
+                request.title(),
+                toJson(request),
+                RunStatus.CREATED,
+                "INIT",
+                1L,
+                null,
+                null,
+                null,
+                request.effectiveTokenBudget(),
+                0,
+                request.effectiveMaxSteps(),
+                0,
+                "v1",
+                null,
+                null,
+                now,
+                now
+        );
+        runRepo.insert(entity);
+        return runId;
+    }
 
-        RunStatus status = RunStatus.CREATED;
-        status = transition(status, RunStatus.TRIAGING);
+    /**
+     * 从 MySQL 最新持久化状态恢复执行（支持崩溃断点续传与人工审批唤醒）。
+     */
+    public DiagnosisReport resume(String runId) {
+        return executeRun(runId);
+    }
 
-        // =========================================================================
-        // 阶段一：确定性 Workflow 初筛（JUC CompletableFuture 并行扇出 + 虚拟线程 + 超时降级）
-        // 预分配确定性 (stepSeq=1, subKey) 以保证后续 Phase 2 崩溃恢复时分支级增量 Replay
-        // =========================================================================
+    public Optional<DiagnosisReport> findRun(String runId) {
+        return runRepo.findById(runId).map(this::buildReportFromDb);
+    }
+
+    private DiagnosisReport executeRun(String runId) {
+        long startNs = System.nanoTime();
+        AgentRunEntity run = runRepo.findById(runId)
+                .orElseThrow(() -> new IllegalArgumentException("Run not found: " + runId));
+
+        if (run.status().isTerminal() || run.status() == RunStatus.WAITING_APPROVAL) {
+            return buildReportFromDb(run);
+        }
+
+        Optional<LeaseManager.LeaseHandle> maybeLease = leaseManager.tryClaim(runId, run.epoch());
+        if (maybeLease.isEmpty()) {
+            log.info("[AegisOps] Run {} lease claim contested at epoch={}; returning current DB view", runId, run.epoch());
+            return runRepo.findById(runId).map(this::buildReportFromDb)
+                    .orElseThrow(() -> new IllegalStateException("Run disappeared: " + runId));
+        }
+
+        try (LeaseManager.LeaseHandle lease = maybeLease.get()) {
+            long epoch = lease.epoch();
+            RunStatus status = run.status();
+
+            if (status == RunStatus.RESUMING || status == RunStatus.EXECUTING_ACTION || status == RunStatus.VERIFYING) {
+                return executeApprovedActionFlow(run, status, epoch, startNs);
+            }
+            return executeDiagnosisFlow(run, status, epoch, startNs);
+        }
+    }
+
+    // =========================================================================
+    // 路径 A：故障初筛 Workflow + 自研持久化 ReAct 循环（支持子分支与 LLM 轮次 Replay）
+    // =========================================================================
+    private DiagnosisReport executeDiagnosisFlow(AgentRunEntity run, RunStatus status, long epoch, long startNs) {
+        String runId = run.runId();
+        IncidentRequest request = fromJson(run.requestJson(), IncidentRequest.class);
+
+        if (status == RunStatus.CREATED) {
+            runRepo.transitionStatusFenced(
+                    runId, epoch, RunStatus.CREATED, RunStatus.TRIAGING,
+                    "TRIAGING", 1, run.tokensUsed(), null, null, null, false
+            );
+            status = RunStatus.TRIAGING;
+        }
+
+        // 阶段一：确定性 Workflow 并行初筛（预分配确定性 subKey，支持单分支崩溃增量 Replay）
         String metricsArgs = toJson(Map.of("serviceName", request.serviceName()));
         String logsArgs = toJson(Map.of("serviceName", request.serviceName(), "limit", 10));
 
-        CompletableFuture<TriageBranchResult> metricsFuture = executeTriageBranchAsync(
-                runId, 1, "workflow:query_service_metrics", "query_service_metrics", metricsArgs
+        CompletableFuture<String> metricsFuture = executeTriageBranchDurableAsync(
+                runId, epoch, 1, "workflow:query_service_metrics", "query_service_metrics", metricsArgs
         );
-        CompletableFuture<TriageBranchResult> logsFuture = executeTriageBranchAsync(
-                runId, 1, "workflow:query_recent_error_logs", "query_recent_error_logs", logsArgs
+        CompletableFuture<String> logsFuture = executeTriageBranchDurableAsync(
+                runId, epoch, 1, "workflow:query_recent_error_logs", "query_recent_error_logs", logsArgs
         );
 
         CompletableFuture.allOf(metricsFuture, logsFuture).join();
-        TriageBranchResult metricsResult = metricsFuture.join();
-        TriageBranchResult logsResult = logsFuture.join();
-        traces.add(metricsResult.trace());
-        traces.add(logsResult.trace());
+        String metricsOut = metricsFuture.join();
+        String logsOut = logsFuture.join();
 
-        // =========================================================================
+        Set<String> seenToolSignatures = new LinkedHashSet<>();
+        checkpointRepo.saveCheckpointFenced(
+                runId, 1, epoch, "TRIAGING",
+                toJson(new CheckpointState(metricsOut, logsOut, seenToolSignatures, List.of("Triage completed"), null))
+        );
+
+        if (status == RunStatus.TRIAGING) {
+            runRepo.transitionStatusFenced(
+                    runId, epoch, RunStatus.TRIAGING, RunStatus.INVESTIGATING,
+                    "INVESTIGATING", 2, run.tokensUsed(), null, null, null, false
+            );
+            status = RunStatus.INVESTIGATING;
+        }
+
         // 阶段二：自研 ReAct 推理循环（显式禁用 Spring AI 内部自动工具循环）
-        // =========================================================================
-        status = transition(status, RunStatus.INVESTIGATING);
-
         List<ToolCallback> availableTools = toolInvoker.listAvailableTools();
         OpenAiChatOptions chatOptions = OpenAiChatOptions.builder()
-                .internalToolExecutionEnabled(false) // 核心：收回 100% 工具执行与状态流转控制权
+                .internalToolExecutionEnabled(false)
                 .toolCallbacks(availableTools)
                 .build();
 
         List<Message> messages = new ArrayList<>();
         messages.add(new SystemMessage(SYSTEM_PROMPT));
-        messages.add(new UserMessage(buildInitialUserPrompt(request, metricsResult.output(), logsResult.output())));
+        messages.add(new UserMessage(buildInitialUserPrompt(request, metricsOut, logsOut)));
 
-        int stepSeq = 2;
+        int totalPromptTokens = 0;
+        int totalCompletionTokens = 0;
         int maxSteps = request.effectiveMaxSteps();
         int tokenBudget = request.effectiveTokenBudget();
 
-        for (int turn = 0; turn < maxSteps; turn++, stepSeq++) {
-            int usedTokens = totalPromptTokens.get() + totalCompletionTokens.get();
+        for (int turn = 0; turn < maxSteps; turn++) {
+            int stepSeq = 2 + turn;
+            int usedTokens = totalPromptTokens + totalCompletionTokens;
             if (policyGuard.isBudgetExceeded(usedTokens, tokenBudget)) {
-                status = transition(status, RunStatus.FAILED);
-                return saveAndReturn(new DiagnosisReport(
-                        runId, request.fingerprint(), status,
-                        null, null, null, null,
-                        List.copyOf(traces), totalPromptTokens.get(), totalCompletionTokens.get(),
-                        elapsedMs(startNs), "TOKEN_BUDGET_EXCEEDED"
-                ));
+                return finishRun(runId, request.fingerprint(), epoch, status, RunStatus.FAILED,
+                        stepSeq, totalPromptTokens, totalCompletionTokens, startNs,
+                        null, null, null, null, "TOKEN_BUDGET_EXCEEDED");
             }
 
-            long llmStartNs = System.nanoTime();
-            ChatResponse chatResponse = callLlmWithBackpressure(new Prompt(new ArrayList<>(messages), chatOptions));
-            long llmLatencyMs = elapsedMs(llmStartNs);
+            List<Message> snapshotMessages = new ArrayList<>(messages);
+            WriteAheadStepExecutor.StepOutcome<WriteAheadStepExecutor.CachedLlmTurn> llmOutcome =
+                    stepExecutor.executeLlmTurnDurable(
+                            runId, epoch, stepSeq, "llm", "turn=" + turn,
+                            () -> invokeLlmFresh(new Prompt(snapshotMessages, chatOptions))
+                    );
 
-            int promptTok = 0;
-            int completionTok = 0;
-            if (chatResponse.getMetadata() != null && chatResponse.getMetadata().getUsage() != null) {
-                Usage usage = chatResponse.getMetadata().getUsage();
-                promptTok = usage.getPromptTokens() != null ? usage.getPromptTokens() : 0;
-                completionTok = usage.getCompletionTokens() != null ? usage.getCompletionTokens() : 0;
-            }
-            totalPromptTokens.addAndGet(promptTok);
-            totalCompletionTokens.addAndGet(completionTok);
+            WriteAheadStepExecutor.CachedLlmTurn llmTurn = llmOutcome.value();
+            totalPromptTokens += llmOutcome.promptTokens();
+            totalCompletionTokens += llmOutcome.completionTokens();
 
-            AssistantMessage assistantMessage = chatResponse.getResult().getOutput();
-            String llmIdemKey = IdempotencyKeyGenerator.generate(runId, stepSeq, "llm", "chat_model", "turn:" + turn);
-            boolean hasToolCalls = assistantMessage.hasToolCalls();
-
-            traces.add(new StepTrace(
-                    stepSeq, "llm", StepType.LLM_CALL, null, llmIdemKey,
-                    "turn=" + turn,
-                    hasToolCalls
-                            ? "Requested tools: " + assistantMessage.getToolCalls().stream().map(AssistantMessage.ToolCall::name).toList()
-                            : abbreviate(assistantMessage.getText(), 240),
-                    StepExecStatus.SUCCEEDED, promptTok, completionTok, llmLatencyMs, null
-            ));
-
-            if (!hasToolCalls) {
-                ParsedDiagnosis parsed = parseDiagnosisJson(assistantMessage.getText());
-                status = transition(status, RunStatus.COMPLETED);
-                return saveAndReturn(new DiagnosisReport(
-                        runId, request.fingerprint(), status,
+            if (!llmTurn.hasToolCalls()) {
+                ParsedDiagnosis parsed = parseDiagnosisJson(llmTurn.text());
+                checkpointRepo.saveCheckpointFenced(
+                        runId, stepSeq, epoch, "COMPLETED",
+                        toJson(new CheckpointState(metricsOut, logsOut, seenToolSignatures, List.of(parsed.rootCause()), null))
+                );
+                return finishRun(runId, request.fingerprint(), epoch, status, RunStatus.COMPLETED,
+                        stepSeq, totalPromptTokens, totalCompletionTokens, startNs,
                         parsed.rootCause(), parsed.evidenceSummary(), parsed.recommendedAction(),
-                        null, List.copyOf(traces),
-                        totalPromptTokens.get(), totalCompletionTokens.get(),
-                        elapsedMs(startNs), "COMPLETED"
-                ));
+                        null, "COMPLETED");
             }
 
-            messages.add(assistantMessage);
+            List<AssistantMessage.ToolCall> springToolCalls = llmTurn.toolCalls().stream()
+                    .map(tc -> new AssistantMessage.ToolCall(tc.id(), "function", tc.name(), tc.arguments()))
+                    .toList();
+            messages.add(AssistantMessage.builder()
+                    .content(llmTurn.text() != null ? llmTurn.text() : "")
+                    .toolCalls(springToolCalls)
+                    .build());
+
             List<ToolResponseMessage.ToolResponse> toolResponses = new ArrayList<>();
 
-            for (AssistantMessage.ToolCall toolCall : assistantMessage.getToolCalls()) {
+            for (WriteAheadStepExecutor.CachedToolCall toolCall : llmTurn.toolCalls()) {
                 String toolName = toolCall.name();
                 String argsJson = toolCall.arguments();
                 String subKey = (toolCall.id() != null && !toolCall.id().isBlank()) ? toolCall.id() : "tool:" + toolName;
@@ -201,109 +294,162 @@ public class HybridAgentEngine {
 
                 if (eval.decision() == PolicyGuard.DecisionType.LOOP_DETECTED) {
                     log.warn("[AegisOps] Run {} tripped dead-loop circuit breaker on tool={}", runId, toolName);
-                    traces.add(new StepTrace(
-                            stepSeq, subKey, StepType.TOOL_READ, toolName, idemKey, argsJson,
-                            null, StepExecStatus.FAILED, 0, 0, 0, eval.message()
-                    ));
-                    status = transition(status, RunStatus.FAILED);
-                    return saveAndReturn(new DiagnosisReport(
-                            runId, request.fingerprint(), status,
-                            null, null, null, null,
-                            List.copyOf(traces), totalPromptTokens.get(), totalCompletionTokens.get(),
-                            elapsedMs(startNs), "DEAD_LOOP_CIRCUIT_BREAKER"
-                    ));
+                    return finishRun(runId, request.fingerprint(), epoch, status, RunStatus.FAILED,
+                            stepSeq, totalPromptTokens, totalCompletionTokens, startNs,
+                            null, null, null, null, "DEAD_LOOP_CIRCUIT_BREAKER");
                 }
 
                 if (eval.decision() == PolicyGuard.DecisionType.REQUIRE_APPROVAL) {
                     log.info("[AegisOps] Run {} intercepted high-risk tool={} -> WAITING_APPROVAL", runId, toolName);
                     String approvalId = "apr-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
-                    PendingApproval approval = new PendingApproval(
-                            approvalId, toolName, argsJson, idemKey, eval.riskLevel(),
-                            extractReasonOrDefault(argsJson, eval.message())
+                    Instant now = Instant.now();
+                    String reason = extractReasonOrDefault(argsJson, eval.message());
+
+                    AgentApprovalEntity approvalEntity = new AgentApprovalEntity(
+                            approvalId, runId, stepSeq, subKey, eval.riskLevel(),
+                            toolName, argsJson, idemKey, reason,
+                            ApprovalDecision.PENDING, null, null,
+                            now.plusSeconds(approvalTimeoutSeconds), null, now
                     );
-                    traces.add(new StepTrace(
-                            stepSeq, subKey, StepType.TOOL_WRITE, toolName, idemKey, argsJson,
-                            "Intercepted by PolicyGuard -> suspended for human approval " + approvalId,
-                            StepExecStatus.DISPATCHING, 0, 0, 0, null
-                    ));
-                    status = transition(status, RunStatus.WAITING_APPROVAL);
-                    return saveAndReturn(new DiagnosisReport(
-                            runId, request.fingerprint(), status,
+                    approvalRepo.insert(approvalEntity);
+
+                    checkpointRepo.saveCheckpointFenced(
+                            runId, stepSeq, epoch, "WAITING_APPROVAL",
+                            toJson(new CheckpointState(metricsOut, logsOut, seenToolSignatures, List.of(reason), approvalId))
+                    );
+
+                    PendingApproval pendingApproval = approvalEntity.toPendingApproval();
+                    return finishRun(runId, request.fingerprint(), epoch, status, RunStatus.WAITING_APPROVAL,
+                            stepSeq, totalPromptTokens, totalCompletionTokens, startNs,
                             "Pending high-risk remediation approval: " + toolName,
                             "Diagnostic flow paused before executing write action [" + toolName + "]",
                             "Review approval [" + approvalId + "] and approve/reject via human-in-the-loop API",
-                            approval, List.copyOf(traces),
-                            totalPromptTokens.get(), totalCompletionTokens.get(),
-                            elapsedMs(startNs), "WAITING_HUMAN_APPROVAL"
-                    ));
+                            pendingApproval, "WAITING_HUMAN_APPROVAL");
                 }
 
-                long toolStartNs = System.nanoTime();
-                String toolOutput;
-                StepExecStatus execStatus = StepExecStatus.SUCCEEDED;
-                String errMsg = null;
-                try {
-                    toolOutput = invokeToolWithBackpressure(toolName, argsJson);
-                } catch (Exception ex) {
-                    execStatus = StepExecStatus.FAILED;
-                    errMsg = ex.getMessage();
-                    toolOutput = "{\"degraded\":true,\"error\":\"" + sanitize(ex.getMessage()) + "\"}";
-                }
-                long toolLatencyMs = elapsedMs(toolStartNs);
-
-                traces.add(new StepTrace(
-                        stepSeq, subKey, StepType.TOOL_READ, toolName, idemKey, argsJson,
-                        abbreviate(toolOutput, 240), execStatus, 0, 0, toolLatencyMs, errMsg
-                ));
-                toolResponses.add(new ToolResponseMessage.ToolResponse(toolCall.id(), toolName, toolOutput));
+                WriteAheadStepExecutor.StepOutcome<String> toolOutcome = stepExecutor.executeReadToolDurable(
+                        runId, epoch, stepSeq, subKey, toolName, argsJson,
+                        () -> invokeToolWithBackpressure(toolName, argsJson)
+                );
+                toolResponses.add(new ToolResponseMessage.ToolResponse(toolCall.id(), toolName, toolOutcome.value()));
             }
 
             messages.add(ToolResponseMessage.builder().responses(toolResponses).build());
+            checkpointRepo.saveCheckpointFenced(
+                    runId, stepSeq, epoch, "INVESTIGATING",
+                    toJson(new CheckpointState(metricsOut, logsOut, seenToolSignatures, List.of("Turn " + turn + " completed"), null))
+            );
+
+            if (turn == 0) {
+                crashFaultInjector.maybeCrash("AFTER_TURN0_TOOL");
+            }
         }
 
-        status = transition(status, RunStatus.FAILED);
-        return saveAndReturn(new DiagnosisReport(
-                runId, request.fingerprint(), status,
-                null, null, null, null,
-                List.copyOf(traces), totalPromptTokens.get(), totalCompletionTokens.get(),
-                elapsedMs(startNs), "MAX_STEPS_EXCEEDED"
-        ));
+        return finishRun(runId, request.fingerprint(), epoch, status, RunStatus.FAILED,
+                2 + maxSteps, totalPromptTokens, totalCompletionTokens, startNs,
+                null, null, null, null, "MAX_STEPS_EXCEEDED");
     }
 
-    public Optional<DiagnosisReport> findRun(String runId) {
-        return Optional.ofNullable(runStore.get(runId));
-    }
+    // =========================================================================
+    // 路径 B：人工审批唤醒 -> Write-Ahead 幂等执行高危变更 -> VERIFYING 二次巡检
+    // =========================================================================
+    private DiagnosisReport executeApprovedActionFlow(AgentRunEntity run, RunStatus status, long epoch, long startNs) {
+        String runId = run.runId();
+        IncidentRequest request = fromJson(run.requestJson(), IncidentRequest.class);
+        AgentApprovalEntity approval = approvalRepo.findLatestByRunId(runId)
+                .orElseThrow(() -> new IllegalStateException("No approval record found for resuming run: " + runId));
 
-    private CompletableFuture<TriageBranchResult> executeTriageBranchAsync(
-            String runId, int stepSeq, String subKey, String toolName, String argsJson
-    ) {
-        String idemKey = IdempotencyKeyGenerator.generate(runId, stepSeq, subKey, toolName, argsJson);
-        long startNs = System.nanoTime();
+        if (approval.decision() != ApprovalDecision.APPROVED) {
+            throw new IllegalStateException("Approval [" + approval.approvalId() + "] is not APPROVED: " + approval.decision());
+        }
 
-        return CompletableFuture.supplyAsync(() -> {
-            String output = invokeToolWithBackpressure(toolName, argsJson);
-            StepTrace trace = new StepTrace(
-                    stepSeq, subKey, StepType.TOOL_READ, toolName, idemKey, argsJson,
-                    abbreviate(output, 240), StepExecStatus.SUCCEEDED, 0, 0, elapsedMs(startNs), null
+        if (status == RunStatus.RESUMING) {
+            runRepo.transitionStatusFenced(
+                    runId, epoch, RunStatus.RESUMING, RunStatus.EXECUTING_ACTION,
+                    "EXECUTING_ACTION", approval.stepSeq(), run.tokensUsed(), null, null, null, false
             );
-            return new TriageBranchResult(output, trace);
+            status = RunStatus.EXECUTING_ACTION;
+        }
+
+        // Write-Ahead 两阶段幂等执行高危写工具（含 R1 崩溃窗口下游状态反查自愈）
+        WriteAheadStepExecutor.StepOutcome<String> actionOutcome = stepExecutor.executeWriteActionDurable(
+                runId,
+                epoch,
+                approval.stepSeq(),
+                approval.subKey(),
+                approval.proposedTool(),
+                approval.proposedArgsJson(),
+                approval.idempotencyKey(),
+                enrichedArgs -> invokeToolWithBackpressure(approval.proposedTool(), enrichedArgs),
+                idemKey -> invokeToolWithBackpressure("query_action_status", toJson(Map.of("idempotencyKey", idemKey)))
+        );
+
+        if (status == RunStatus.EXECUTING_ACTION) {
+            runRepo.transitionStatusFenced(
+                    runId, epoch, RunStatus.EXECUTING_ACTION, RunStatus.VERIFYING,
+                    "VERIFYING", approval.stepSeq() + 1, run.tokensUsed(), null, null, null, false
+            );
+            status = RunStatus.VERIFYING;
+        }
+
+        // 变更后二次健康巡检（同样支持 Durable Replay）
+        String verifyArgs = toJson(Map.of("serviceName", request.serviceName()));
+        WriteAheadStepExecutor.StepOutcome<String> verifyOutcome = stepExecutor.executeReadToolDurable(
+                runId, epoch, approval.stepSeq() + 1, "verify:query_service_metrics",
+                "query_service_metrics", verifyArgs,
+                () -> invokeToolWithBackpressure("query_service_metrics", verifyArgs)
+        );
+
+        int[] tokenTotals = sumPersistedTokens(runId);
+        return finishRun(
+                runId, request.fingerprint(), epoch, status, RunStatus.COMPLETED,
+                approval.stepSeq() + 1, tokenTotals[0], tokenTotals[1], startNs,
+                "High-risk remediation [" + approval.proposedTool() + "] executed idempotently after approval by " + approval.approver(),
+                "Action receipt: " + abbreviate(actionOutcome.value(), 180) + " | Post-verify metrics: " + abbreviate(verifyOutcome.value(), 180),
+                "Remediation completed and verified.",
+                null,
+                "REMEDIATED_AND_VERIFIED"
+        );
+    }
+
+    private CompletableFuture<String> executeTriageBranchDurableAsync(
+            String runId, long epoch, int stepSeq, String subKey, String toolName, String argsJson
+    ) {
+        return CompletableFuture.supplyAsync(() -> {
+            WriteAheadStepExecutor.StepOutcome<String> outcome = stepExecutor.executeReadToolDurable(
+                    runId, epoch, stepSeq, subKey, toolName, argsJson,
+                    () -> invokeToolWithBackpressure(toolName, argsJson)
+            );
+            return outcome.value();
         }, ioVirtualExecutor)
                 .orTimeout(triageToolTimeoutMs, TimeUnit.MILLISECONDS)
                 .exceptionally(ex -> {
-                    String err = ex.getCause() != null ? ex.getCause().getMessage() : ex.getMessage();
-                    String degraded = "{\"degraded\":true,\"tool\":\"" + toolName + "\",\"reason\":\"" + sanitize(err) + "\"}";
-                    StepTrace trace = new StepTrace(
-                            stepSeq, subKey, StepType.TOOL_READ, toolName, idemKey, argsJson,
-                            degraded, StepExecStatus.FAILED, 0, 0, elapsedMs(startNs), err
-                    );
-                    return new TriageBranchResult(degraded, trace);
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    if (cause instanceof StaleEpochException stale) {
+                        throw stale;
+                    }
+                    return "{\"degraded\":true,\"tool\":\"" + toolName + "\",\"reason\":\"" + sanitize(cause.getMessage()) + "\"}";
                 });
     }
 
-    private ChatResponse callLlmWithBackpressure(Prompt prompt) {
+    private WriteAheadStepExecutor.CachedLlmTurn invokeLlmFresh(Prompt prompt) {
         acquirePermit();
         try {
-            return chatModel.call(prompt);
+            ChatResponse chatResponse = chatModel.call(prompt);
+            int promptTok = 0;
+            int completionTok = 0;
+            if (chatResponse.getMetadata() != null && chatResponse.getMetadata().getUsage() != null) {
+                Usage usage = chatResponse.getMetadata().getUsage();
+                promptTok = usage.getPromptTokens() != null ? usage.getPromptTokens() : 0;
+                completionTok = usage.getCompletionTokens() != null ? usage.getCompletionTokens() : 0;
+            }
+            AssistantMessage out = chatResponse.getResult().getOutput();
+            List<WriteAheadStepExecutor.CachedToolCall> toolCalls = out.hasToolCalls()
+                    ? out.getToolCalls().stream()
+                    .map(tc -> new WriteAheadStepExecutor.CachedToolCall(tc.id(), tc.name(), tc.arguments()))
+                    .toList()
+                    : List.of();
+            return new WriteAheadStepExecutor.CachedLlmTurn(out.getText(), toolCalls, promptTok, completionTok);
         } finally {
             ioSemaphore.release();
         }
@@ -327,6 +473,73 @@ public class HybridAgentEngine {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while waiting for I/O permit", e);
         }
+    }
+
+    private DiagnosisReport finishRun(
+            String runId, String fingerprint, long epoch, RunStatus fromStatus, RunStatus toStatus,
+            int currentStep, int promptTokens, int completionTokens, long startNs,
+            String rootCause, String evidenceSummary, String recommendedAction,
+            PendingApproval pendingApproval, String terminationReason
+    ) {
+        List<StepTrace> steps = stepLogRepo.findAllByRunId(runId).stream()
+                .map(AgentStepLogEntity::toStepTrace)
+                .toList();
+
+        DiagnosisReport report = new DiagnosisReport(
+                runId, fingerprint, toStatus,
+                rootCause, evidenceSummary, recommendedAction,
+                pendingApproval, steps, promptTokens, completionTokens,
+                elapsedMs(startNs), terminationReason
+        );
+
+        runRepo.transitionStatusFenced(
+                runId, epoch, fromStatus, toStatus, toStatus.name(),
+                currentStep, promptTokens + completionTokens,
+                terminationReason, toJson(report), null, true
+        );
+        return report;
+    }
+
+    private DiagnosisReport buildReportFromDb(AgentRunEntity run) {
+        List<StepTrace> steps = stepLogRepo.findAllByRunId(run.runId()).stream()
+                .map(AgentStepLogEntity::toStepTrace)
+                .toList();
+        int[] totals = sumPersistedTokens(run.runId());
+        PendingApproval pending = null;
+        if (run.status() == RunStatus.WAITING_APPROVAL) {
+            pending = approvalRepo.findLatestByRunId(run.runId())
+                    .filter(a -> a.decision() == ApprovalDecision.PENDING)
+                    .map(AgentApprovalEntity::toPendingApproval)
+                    .orElse(null);
+        }
+        if (run.resultJson() != null && !run.resultJson().isBlank()) {
+            try {
+                DiagnosisReport stored = objectMapper.readValue(run.resultJson(), DiagnosisReport.class);
+                return new DiagnosisReport(
+                        run.runId(), run.incidentFingerprint(), run.status(),
+                        stored.rootCause(), stored.evidenceSummary(), stored.recommendedAction(),
+                        pending, steps, totals[0], totals[1],
+                        stored.durationMs(),
+                        run.terminationReason() != null ? run.terminationReason() : stored.terminationReason()
+                );
+            } catch (Exception ignored) {
+                // fallback to reconstructed view below
+            }
+        }
+        return new DiagnosisReport(
+                run.runId(), run.incidentFingerprint(), run.status(),
+                null, null, null, pending, steps, totals[0], totals[1], 0L, run.terminationReason()
+        );
+    }
+
+    private int[] sumPersistedTokens(String runId) {
+        int p = 0;
+        int c = 0;
+        for (AgentStepLogEntity s : stepLogRepo.findAllByRunId(runId)) {
+            p += s.promptTokens();
+            c += s.completionTokens();
+        }
+        return new int[]{p, c};
     }
 
     private String buildInitialUserPrompt(IncidentRequest request, String metricsJson, String logsJson) {
@@ -385,23 +598,19 @@ public class HybridAgentEngine {
         }
     }
 
-    private RunStatus transition(RunStatus from, RunStatus to) {
-        if (!from.canTransitionTo(to)) {
-            throw new IllegalStateException("Illegal RunStatus transition: " + from + " -> " + to);
-        }
-        return to;
-    }
-
-    private DiagnosisReport saveAndReturn(DiagnosisReport report) {
-        runStore.put(report.runId(), report);
-        return report;
-    }
-
     private String toJson(Object obj) {
         try {
             return objectMapper.writeValueAsString(obj);
         } catch (Exception e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    private <T> T fromJson(String json, Class<T> clazz) {
+        try {
+            return objectMapper.readValue(json, clazz);
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to deserialize " + clazz.getSimpleName(), e);
         }
     }
 
@@ -419,9 +628,6 @@ public class HybridAgentEngine {
 
     private String sanitize(String text) {
         return text == null ? "unknown" : text.replace("\"", "'");
-    }
-
-    private record TriageBranchResult(String output, StepTrace trace) {
     }
 
     private record ParsedDiagnosis(String rootCause, String evidenceSummary, String recommendedAction) {

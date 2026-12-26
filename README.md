@@ -32,5 +32,8 @@ AegisOps/
 - [00-项目蓝图与两轮深度Review](docs/00-项目蓝图与两轮深度Review.md)
 - [01-架构与模块导读](docs/01-架构与模块导读.md)
 - [ADR-001：技术选型与控制权边界](docs/adr/ADR-001-技术选型与控制权边界.md)
+- [ADR-002：持久化状态机与防脑裂设计](docs/adr/ADR-002-持久化状态机与防脑裂设计.md)
 - [02-Phase1-代码解析笔记](docs/02-Phase1-代码解析笔记.md)
 - [03-Phase1-测试与验证报告](docs/03-Phase1-测试与验证报告.md)
+- [04-Phase2-代码解析笔记](docs/04-Phase2-代码解析笔记.md)
+- [05-Phase2-测试与验证报告](docs/05-Phase2-测试与验证报告.md)

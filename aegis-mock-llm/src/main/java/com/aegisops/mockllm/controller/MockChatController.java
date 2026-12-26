@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 兼容 OpenAI /v1/chat/completions 协议的确定性 Mock LLM 控制器。
@@ -29,10 +30,30 @@ public class MockChatController {
 
     private final ChaosState chaosState;
     private final ObjectMapper objectMapper;
+    private final AtomicInteger totalCompletionCalls = new AtomicInteger(0);
 
     public MockChatController(ChaosState chaosState, ObjectMapper objectMapper) {
         this.chaosState = chaosState;
         this.objectMapper = objectMapper;
+    }
+
+    public int getTotalCompletionCalls() {
+        return totalCompletionCalls.get();
+    }
+
+    public void resetStats() {
+        totalCompletionCalls.set(0);
+    }
+
+    @GetMapping("/mock/stats")
+    public Map<String, Object> getStats() {
+        return Map.of("totalCompletionCalls", totalCompletionCalls.get());
+    }
+
+    @PostMapping("/mock/stats/reset")
+    public Map<String, Object> resetStatsEndpoint() {
+        resetStats();
+        return getStats();
     }
 
     @PostMapping("/mock/chaos")
@@ -67,6 +88,7 @@ public class MockChatController {
             @RequestHeader(value = "X-Mock-Ttft-Ms", required = false) Integer headerTtftMs,
             @RequestHeader(value = "X-Mock-Fail-429", required = false) Boolean headerForce429
     ) throws InterruptedException {
+        totalCompletionCalls.incrementAndGet();
         int ttftMs = headerTtftMs != null ? headerTtftMs : chaosState.getTtftMs();
         if (ttftMs > 0) {
             Thread.sleep(ttftMs);

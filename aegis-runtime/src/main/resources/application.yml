@@ -4,6 +4,20 @@ server:
 spring:
   application:
     name: aegis-runtime
+  datasource:
+    url: ${AEGIS_DB_URL:jdbc:mysql://localhost:3307/aegis_ops?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai}
+    username: ${AEGIS_DB_USERNAME:root}
+    password: ${AEGIS_DB_PASSWORD:aegis123456}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      pool-name: aegis-hikari-pool
+      maximum-pool-size: 20
+      minimum-idle: 5
+      connection-timeout: 5000
+  sql:
+    init:
+      mode: ${AEGIS_SQL_INIT_MODE:never}
+      schema-locations: classpath:db/migration/V1__init_schema.sql
   ai:
     openai:
       # 默认直连本地 Mock LLM；配置环境变量 AEGIS_LLM_BASE_URL / AEGIS_LLM_API_KEY 可无缝切换 DeepSeek / Qwen / OpenAI
@@ -32,3 +46,9 @@ aegis:
   runtime:
     triage-tool-timeout-ms: 3000
     max-concurrent-io-calls: 64
+    max-concurrent-db-calls: 16
+    lease-duration-ms: 15000
+    lease-renew-interval-ms: 5000
+    approval-timeout-seconds: 900
+    reconciler-enabled: ${AEGIS_RECONCILER_ENABLED:true}
+    reconciler-interval-ms: 5000

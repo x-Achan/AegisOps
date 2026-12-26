@@ -17,6 +17,7 @@ import org.springframework.boot.SpringApplication;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * 全链路走真实 Spring AI OpenAiChatModel (internalToolExecutionEnabled=false) 与 Streamable HTTP MCP 协议。
  */
 @SpringBootTest(classes = AegisRuntimeApplication.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@ActiveProfiles("test")
 class HybridAgentEngineIntegrationTest {
 
     private static ConfigurableApplicationContext mockLlmCtx;
@@ -47,6 +49,7 @@ class HybridAgentEngineIntegrationTest {
         mockApp.setDefaultProperties(Map.of(
                 "server.port", "0",
                 "server.shutdown", "immediate",
+                "spring.autoconfigure.exclude", "org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration",
                 "spring.ai.openai.api-key", "unused-in-mock-server",
                 "spring.ai.mcp.client.enabled", "false",
                 "spring.ai.mcp.server.enabled", "false"
@@ -55,17 +58,18 @@ class HybridAgentEngineIntegrationTest {
         mockLlmPort = ((ServletWebServerApplicationContext) mockLlmCtx).getWebServer().getPort();
 
         SpringApplication mcpApp = new SpringApplication(McpTargetApplication.class);
-        mcpApp.setDefaultProperties(Map.of(
-                "server.port", "0",
-                "server.shutdown", "immediate",
-                "spring.ai.openai.api-key", "unused-in-mcp-server",
-                "spring.ai.mcp.client.enabled", "false",
-                "spring.ai.mcp.server.enabled", "true",
-                "spring.ai.mcp.server.name", "zhiguang-target-mcp",
-                "spring.ai.mcp.server.version", "1.0.0",
-                "spring.ai.mcp.server.protocol", "STREAMABLE",
-                "spring.ai.mcp.server.type", "SYNC",
-                "spring.ai.mcp.server.streamable-http.mcp-endpoint", "/mcp"
+        mcpApp.setDefaultProperties(Map.ofEntries(
+                Map.entry("server.port", "0"),
+                Map.entry("server.shutdown", "immediate"),
+                Map.entry("spring.autoconfigure.exclude", "org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration"),
+                Map.entry("spring.ai.openai.api-key", "unused-in-mcp-server"),
+                Map.entry("spring.ai.mcp.client.enabled", "false"),
+                Map.entry("spring.ai.mcp.server.enabled", "true"),
+                Map.entry("spring.ai.mcp.server.name", "zhiguang-target-mcp"),
+                Map.entry("spring.ai.mcp.server.version", "1.0.0"),
+                Map.entry("spring.ai.mcp.server.protocol", "STREAMABLE"),
+                Map.entry("spring.ai.mcp.server.type", "SYNC"),
+                Map.entry("spring.ai.mcp.server.streamable-http.mcp-endpoint", "/mcp")
         ));
         mcpTargetCtx = mcpApp.run("--spring.config.name=mcp-target-isolated");
         mcpTargetPort = ((ServletWebServerApplicationContext) mcpTargetCtx).getWebServer().getPort();
